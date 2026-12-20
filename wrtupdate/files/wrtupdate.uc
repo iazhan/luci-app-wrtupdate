@@ -1572,7 +1572,7 @@ function attach_checksum(cand, release, cfg, cache, p) {
 			let url = resolve_asset_url(asset, cfg);
 			let res = curl_fetch_text(url, cfg, { max_time: 30 });
 			if (!res.ok) {
-				checksum_errors.push(asset.name + ':' + (res.error || 'fetch_failed'));
+				push(checksum_errors, asset.name + ':' + (res.error || 'fetch_failed'));
 				cache[cache_key] = '';
 				continue;
 			}
@@ -2574,7 +2574,7 @@ function backup_impl(cfg, p, opts) {
 	if (opts.base64) {
 		if (st.size > 2 * 1024 * 1024)
 			return { ok: false, error: 'backup_too_large' };
-		let enc = run_argv(['base64', out]);
+		let enc = run_shell_string('base64 ' + shellquote(out) + ' 2>/dev/null');
 		if (enc.code != 0) {
 			res.ok = false;
 			res.error = 'base64_failed';
@@ -2973,26 +2973,26 @@ function selftest() {
 
 	let bad_mf = { found: true, valid: true, data: { device: 'zn_m2', version: '20261217153209', asset: 'immortalwrt_PT1500-H01_youhua_pt1500_h01_2p5g_sysupgrade_20261217_153209.itb', sha256: sha } };
 	let s3 = select_from_release(release, c2, dev, bad_mf, null);
-	eq('manifest device mismatch rejects', s3.candidates.length, 0);
+	eq('manifest device mismatch rejects', length(s3.candidates), 0);
 	eq('manifest device mismatch reason', s3.error, 'manifest_device_mismatch');
 
 	let c4 = merge_obj(config_defaults(), { scheme: 'auto', repo: 'x/y', device: 'youhua_pt1500_h01_2p5g' });
 	let s4 = select_from_release(release, c4, dev, bad_mf, null);
 	eq('auto fallback filename', s4.scheme_used, 'filename');
-	eq('auto fallback candidates', s4.candidates.length, 1);
+	eq('auto fallback candidates', length(s4.candidates), 1);
 
 	let c5 = merge_obj(config_defaults(), { scheme: 'filename', repo: 'x/y', device: 'youhua_pt1500_h01_2p5g', asset_regex: 'sysupgrade.*\\.itb$' });
 	let s5 = select_from_release(release, c5, dev, { found: false }, null);
-	eq('filename asset_regex', s5.candidates.length, 1);
+	eq('filename asset_regex', length(s5.candidates), 1);
 
 	let c6 = merge_obj(config_defaults(), { scheme: 'regex', repo: 'x/y', device: 'youhua_pt1500_h01_2p5g', asset_regex: 'sysupgrade.*\\.itb$' });
 	let s6 = select_from_release(release, c6, dev, { found: false }, null);
-	eq('regex scheme', s6.candidates.length, 1);
+	eq('regex scheme', length(s6.candidates), 1);
 
 	let rel2 = merge_obj(release, { assets: slice(release.assets, 0) });
 	push(rel2.assets, { name: 'immortalwrt_PT1500-H01_youhua_pt1500_h01_2p5g_sysupgrade_20261218_010000.itb', size: 125, browser_download_url: 'https://example.invalid/fw2.itb', digest: '' });
 	let s7 = select_from_release(rel2, c1, dev, { found: false }, null);
-	eq('multiple candidates', s7.candidates.length, 2);
+	eq('multiple candidates', length(s7.candidates), 2);
 
 	/* cross-source checksum conflict */
 	let other_sha = '';
