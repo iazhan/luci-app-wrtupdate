@@ -31,6 +31,9 @@ define Package/wrtupdate/conffiles
 /etc/config/wrtupdate
 endef
 
+define Build/Compile
+endef
+
 define Package/wrtupdate/install
 	$(INSTALL_DIR) $(1)/usr/sbin
 	$(INSTALL_BIN) ./files/wrtupdate.uc $(1)/usr/sbin/wrtupdate
