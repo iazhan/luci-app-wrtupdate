@@ -253,7 +253,7 @@ function parse_uci_config_file(path) {
 	let txt = readfile(path) || '';
 	for (let raw in split(txt, /\r?\n/)) {
 		let line = trim(raw);
-		if (!length(line) || line[0] == '#')
+		if (!length(line) || substr(line, 0, 1) == '#')
 			continue;
 		if (match(line, /^config\s+/)) {
 			continue;
@@ -386,7 +386,7 @@ function parse_release_file_content(txt) {
 		return out;
 	for (let raw in split(txt, /\r?\n/)) {
 		let line = trim(raw);
-		if (!length(line) || line[0] == '#')
+		if (!length(line) || substr(line, 0, 1) == '#')
 			continue;
 		let eq = index(line, '=');
 		if (eq <= 0)
@@ -528,23 +528,6 @@ function manifest_device_matches(mdev, device) {
 /* current version and version comparison                                    */
 /* ------------------------------------------------------------------------- */
 
-function detect_current_version(cfg, p) {
-	let v = read_trim(p.version_file);
-	if (length(v)) {
-		let first = trim(split(replace(v, /\r\n?/g, '\n'), '\n')[0] || '');
-		if (length(first))
-			return { version: normalize_version(first), raw: first, source: 'wrtupdate-version' };
-	}
-	let rel = parse_release_file_content(file_exists(p.release_file) ? readfile(p.release_file) : '');
-	let rev = trim(rel.DISTRIB_REVISION || '');
-	if (length(rev))
-		return { version: normalize_version(rev), raw: rev, source: 'openwrt_release:DISTRIB_REVISION' };
-	let cv = trim(opt_str(cfg.current_version || cfg.version, ''));
-	if (length(cv))
-		return { version: normalize_version(cv), raw: cv, source: 'config' };
-	return { version: '', raw: '', source: 'none' };
-}
-
 function valid_timestamp_digits(d) {
 	if (!match(d, /^20[0-9]{6}([0-9]{4}([0-9]{2})?)?$/))
 		return false;
@@ -632,6 +615,23 @@ function normalize_version(v) {
 	if (length(ts))
 		return ts;
 	return lc(s);
+}
+
+function detect_current_version(cfg, p) {
+	let v = read_trim(p.version_file);
+	if (length(v)) {
+		let first = trim(split(replace(v, /\r\n?/g, '\n'), '\n')[0] || '');
+		if (length(first))
+			return { version: normalize_version(first), raw: first, source: 'wrtupdate-version' };
+	}
+	let rel = parse_release_file_content(file_exists(p.release_file) ? readfile(p.release_file) : '');
+	let rev = trim(rel.DISTRIB_REVISION || '');
+	if (length(rev))
+		return { version: normalize_version(rev), raw: rev, source: 'openwrt_release:DISTRIB_REVISION' };
+	let cv = trim(opt_str(cfg.current_version || cfg.version, ''));
+	if (length(cv))
+		return { version: normalize_version(cv), raw: cv, source: 'config' };
+	return { version: '', raw: '', source: 'none' };
 }
 
 function version_parts(v) {
@@ -1105,7 +1105,7 @@ function parse_checksum_text(text) {
 	let txt = replace(sprintf('%s', text), /\r\n?/g, '\n');
 	for (let raw in split(txt, '\n')) {
 		let line = trim(raw);
-		if (!length(line) || line[0] == '#')
+		if (!length(line) || substr(line, 0, 1) == '#')
 			continue;
 
 		/* BSD style: SHA256 (filename) = hash */
@@ -1935,7 +1935,7 @@ function check_impl(cfg, p, opts) {
 	}
 
 	if (state.scheme_used == 'manifest' && sel.manifest && sel.manifest.data) {
-		if (sel.manifest.data.notes && !length(state.notes))
+		if (sel.manifest.data.notes && length(sel.manifest.data.notes))
 			state.notes = sel.manifest.data.notes;
 		if (sel.manifest.data.published_at && state.release && !length(state.release.published_at))
 			state.release.published_at = sel.manifest.data.published_at;
@@ -2004,6 +2004,14 @@ function head_content_length(url, cfg) {
 	return (m && length(m[1])) ? int(m[1]) : 0;
 }
 
+function cleanup_download_control(p) {
+	for (let suffix in ['.pid', '.child', '.rc', '.err']) {
+		let f = p.state_dir + '/download' + suffix;
+		if (file_exists(f))
+			unlink(f);
+	}
+}
+
 function fail_task(p, state, message, cleanup_cand_name) {
 	if (cleanup_cand_name)
 		cleanup_image(p, cleanup_cand_name);
@@ -2021,14 +2029,6 @@ function fail_task(p, state, message, cleanup_cand_name) {
 		save_state(p, state);
 	}
 	log_msg(p, '失败: ' + message);
-}
-
-function cleanup_download_control(p) {
-	for (let suffix in ['.pid', '.child', '.rc', '.err']) {
-		let f = p.state_dir + '/download' + suffix;
-		if (file_exists(f))
-			unlink(f);
-	}
 }
 
 function free_space_bytes(path) {
