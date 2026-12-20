@@ -1,0 +1,15 @@
+{
+	"luci-app-wrtupdate": {
+		"description": "Grant access to wrtupdate status and fixed upgrade controls",
+		"read": {
+			"ubus": {
+				"luci.wrtupdate": [ "status", "backup" ]
+			}
+		},
+		"write": {
+			"ubus": {
+				"luci.wrtupdate": [ "action", "select", "cancel" ]
+			}
+		}
+	}
+}

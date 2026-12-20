@@ -1,0 +1,171 @@
+#!/usr/bin/env ucode
+// SPDX-License-Identifier: MIT
+// rpcd ucode plugin for luci-app-wrtupdate (ubus object: luci.wrtupdate)
+
+'use strict';
+
+import { mkdir, popen, readfile, stat, unlink } from 'fs';
+
+const WRTUPDATE_BIN = '/usr/sbin/wrtupdate';
+const STATE_DIR = '/tmp/wrtupdate';
+const ALLOWED_ACTIONS = ['check', 'preview', 'download', 'verify', 'upgrade'];
+
+function ensure_state_dir() {
+	let st = stat(STATE_DIR);
+	if (!st)
+		mkdir(STATE_DIR);
+}
+
+function parse_json(text) {
+	if (text == null)
+		return null;
+	try {
+		return json(trim(text));
+	} catch (e) {
+		return null;
+	}
+}
+
+function shellquote(s) {
+	let v = s == null ? '' : sprintf('%s', s);
+	return "'" + replace(v, "'", "'\\''") + "'";
+}
+
+function run_wrtupdate(args) {
+	let argv = [WRTUPDATE_BIN];
+	for (let a in args)
+		push(argv, sprintf('%s', a));
+	let cmd = '';
+	for (let i = 0; i < length(argv); i++)
+		cmd += (i ? ' ' : '') + shellquote(argv[i]);
+	let proc = null;
+	try {
+		proc = popen(cmd + ' 2>/dev/null', 'r');
+	} catch (e) {
+		return { code: -1, out: '', err: sprintf('%s', e) };
+	}
+	if (!proc)
+		return { code: 127, out: '', err: 'popen_failed' };
+	let out = proc.read('all') || '';
+	let code = proc.close();
+	return { code: (code == null ? -1 : code), out: out };
+}
+
+function pid_alive(pid) {
+	if (!match(pid, /^[0-9]+$/))
+		return false;
+	if (!stat('/proc/' + pid))
+		return false;
+	let cmd = readfile('/proc/' + pid + '/cmdline') || '';
+	if (length(cmd) && index(cmd, 'wrtupdate') < 0 && index(cmd, 'ucode') < 0)
+		return false;
+	return true;
+}
+
+function is_running() {
+	let p = STATE_DIR + '/task.pid';
+	if (!stat(p))
+		return false;
+	return pid_alive(trim(readfile(p) || ''));
+}
+
+function opt_bool_string(v) {
+	let s = lc(trim(sprintf('%s', v)));
+	return (s == '1' || s == 'true' || s == 'yes' || s == 'on') ? true : false;
+}
+
+function status() {
+	ensure_state_dir();
+	let r = run_wrtupdate(['status']);
+	let j = parse_json(r.out);
+	if (type(j) != 'object')
+		return { error: 'wrtupdate_status_failed', detail: trim(r.out || '') };
+	return j;
+}
+
+function action(req) {
+	let act = req && req.args && req.args.action ? sprintf('%s', req.args.action) : '';
+	if (index(ALLOWED_ACTIONS, act) < 0)
+		return { result: false, error: 'invalid_action' };
+	if (is_running())
+		return { result: false, error: 'task_busy' };
+
+	ensure_state_dir();
+	let force = req && req.args && req.args.force &&
+		(opt_bool_string(req.args.force) ? true : false);
+	let cmd = '(' + shellquote(WRTUPDATE_BIN) + ' ' + act + (force ? ' --force' : '') +
+		' >/dev/null 2>&1 </dev/null &)';
+	try {
+		system(cmd);
+	} catch (e) {
+		return { result: false, error: 'spawn_failed', detail: sprintf('%s', e) };
+	}
+	return { result: true, action: act };
+}
+
+function select(req) {
+	let asset = req && req.args && req.args.asset ? sprintf('%s', req.args.asset) : '';
+	if (!length(trim(asset)))
+		return { result: false, error: 'asset_required' };
+	if (is_running())
+		return { result: false, error: 'task_busy' };
+	let r = run_wrtupdate(['select', asset]);
+	let j = parse_json(r.out);
+	if (r.code == 0 && type(j) == 'object' && j.error == null)
+		return { result: true };
+	return { result: false, error: (type(j) == 'object' && j.error) ? j.error : 'select_failed' };
+}
+
+function cancel() {
+	let r = run_wrtupdate(['cancel']);
+	let j = parse_json(r.out);
+	if (type(j) == 'object')
+		return j;
+	return { result: r.code == 0, error: r.code == 0 ? null : 'cancel_failed' };
+}
+
+function backup() {
+	ensure_state_dir();
+	let r = run_wrtupdate(['backup', '--base64']);
+	let j = parse_json(r.out);
+	if (type(j) == 'object' && j.ok) {
+		if (j.path)
+			unlink(j.path);
+		return j;
+	}
+	if (type(j) == 'object')
+		return j;
+	return { ok: false, error: 'backup_failed' };
+}
+
+const methods = {
+	status: {
+		call: function() {
+			return status();
+		}
+	},
+	backup: {
+		call: function() {
+			return backup();
+		}
+	},
+	action: {
+		args: { action: 'action', force: 'force' },
+		call: function(req) {
+			return action(req);
+		}
+	},
+	select: {
+		args: { asset: 'asset' },
+		call: function(req) {
+			return select(req);
+		}
+	},
+	cancel: {
+		call: function() {
+			return cancel();
+		}
+	}
+};
+
+return { 'luci.wrtupdate': methods };

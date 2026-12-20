@@ -1,0 +1,23 @@
+#!/bin/sh /etc/rc.common
+# SPDX-License-Identifier: MIT
+# wrtupdate procd service: periodic background check with jitter.
+
+START=95
+STOP=10
+USE_PROCD=1
+
+PROG=/usr/sbin/wrtupdate
+
+start_service() {
+	procd_open_instance
+	procd_set_param command "$PROG" daemon
+	procd_set_param respawn 3600 5 0
+	procd_set_param stdout 0
+	procd_set_param stderr 0
+	procd_set_param nice 10
+	procd_close_instance
+}
+
+service_triggers() {
+	procd_add_reload_trigger "wrtupdate"
+}

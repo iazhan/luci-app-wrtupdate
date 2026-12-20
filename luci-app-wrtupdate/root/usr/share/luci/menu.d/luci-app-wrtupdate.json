@@ -1,0 +1,13 @@
+{
+	"admin/system/wrtupdate": {
+		"title": "固件在线升级",
+		"order": 60,
+		"action": {
+			"type": "view",
+			"path": "wrtupdate/overview"
+		},
+		"depends": {
+			"acl": [ "luci-app-wrtupdate" ]
+		}
+	}
+}
