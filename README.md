@@ -10,7 +10,7 @@
 | --- | --- | --- |
 | `wrtupdate/` | `wrtupdate` | `/usr/sbin/wrtupdate`、procd 服务 `/etc/init.d/wrtupdate`、默认配置 `/etc/config/wrtupdate` |
 | `luci-app-wrtupdate/` | `luci-app-wrtupdate` | LuCI 页面 **系统 → 固件在线升级**、菜单/ACL、rpcd 插件 `luci.wrtupdate` |
-| `scripts/` | - | 可选辅助脚本（`gen-wrtupdate-manifest.sh`）与离线验证脚本（`test-core.mjs`） |
+| `scripts/` | - | 可选辅助脚本（`gen-wrtupdate-manifest.sh`）与离线验证脚本（`test-core.mjs`、`test-ui.mjs`） |
 
 固定约定：
 
@@ -397,12 +397,14 @@ bash -n scripts/gen-wrtupdate-manifest.sh
 
 ```sh
 node scripts/test-core.mjs
+node scripts/test-ui.mjs
 ```
 
 覆盖范围：
 
 - `wrtupdate selftest` 与 `node scripts/test-core.mjs` 均覆盖设备归一化、资产匹配、版本提取/比较、校验解析、`filename`/`manifest`/`regex`/`auto`、多候选、设备不匹配拒绝。
 - `scripts/test-core.mjs` 额外覆盖 UCI 解析、版本检测优先级、`require_checksum` 缺失拒绝、跨来源校验冲突、`check_digest` 失败拒绝、版本门禁（不可比较/降级/同版本）、镜像/网页兜底解析与官方示例资产名。
+- `scripts/test-ui.mjs` 用最小 DOM/RPC shim 执行真实 `overview.js`，覆盖渲染、候选与模糊搜索、选择记忆、识别预览、下载进度与倒计时、按钮锁定与失败恢复、系统备份下载、强制刷写门禁及中英文切换。
 - 构建仓库中验证：`bash -n scripts/*.sh`、YAML 可解析、禁用命令 grep 为零。
 - 真机 `sysupgrade -T` / 刷写与 LuCI 浏览器交互仍需在设备或 CI 构建后的固件上确认。
 

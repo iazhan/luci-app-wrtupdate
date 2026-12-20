@@ -413,9 +413,9 @@ function tr(lang, key) {
 		s = STRINGS.en[key];
 	if (s == null)
 		s = key;
-	for (var i = 1; i < arguments.length; i++) {
+	for (var i = 2; i < arguments.length; i++) {
 		var val = arguments[i];
-		s = s.replace('{' + (i - 1) + '}', (val == null) ? '' : String(val));
+		s = s.replace('{' + (i - 2) + '}', (val == null) ? '' : String(val));
 	}
 	return s;
 }
@@ -484,14 +484,25 @@ function fuzzyMatch(text, token) {
 	return true;
 }
 
+function tokenMatches(name, version, token) {
+	if (name.indexOf(token) >= 0 || version.indexOf(token) >= 0)
+		return true;
+	/* Numeric/version fragments must stay contiguous so a date like
+	 * 20261218 cannot match scattered digits across unrelated fields. */
+	if (/^[0-9._-]+$/.test(token))
+		return false;
+	return fuzzyMatch(name, token) || fuzzyMatch(version, token);
+}
+
 function matchQuery(cand, query) {
 	var q = trimStr(query).toLowerCase();
 	if (!q)
 		return true;
 	var tokens = q.split(/\s+/);
-	var hay = (String(cand.name || '') + ' ' + String(cand.version || '') + ' ' + String(cand.size || '')).toLowerCase();
+	var name = String(cand.name || '').toLowerCase();
+	var version = String(cand.version || '').toLowerCase();
 	for (var i = 0; i < tokens.length; i++) {
-		if (!fuzzyMatch(hay, tokens[i]))
+		if (!tokenMatches(name, version, tokens[i]))
 			return false;
 	}
 	return true;
