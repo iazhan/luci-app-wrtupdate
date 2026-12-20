@@ -120,7 +120,7 @@ opkg install /tmp/wrtupdate_*.ipk /tmp/luci-app-wrtupdate_*.ipk
 可选生成脚本：
 
 ```sh
-scripts/gen-wrtupdate-manifest.sh \
+bash scripts/gen-wrtupdate-manifest.sh \
   --device zn_m2 \
   --version 20261217153209 \
   --asset libwrt_ZN_M2-NOWiFi_zn_m2_sysupgrade_20261217_153209.bin \
