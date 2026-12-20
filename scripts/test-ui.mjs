@@ -309,6 +309,10 @@ async function main() {
 	check('verify disabled with no download', view.buttons.verify.disabled === true);
 	check('cancel disabled when idle', view.buttons.cancel.disabled === true);
 	check('poll registered', pollAdds.length === 2 && pollAdds[0].interval === 1 && pollAdds[1].interval === 2);
+	const notifyBefore = notifications.length;
+	view.notify('single-banner-check', 'info');
+	check('notify uses one LuCI banner only', notifications.length === notifyBefore + 1 &&
+		!textOf(root).includes('single-banner-check'));
 
 	// 2. Search: keyword, multi-keyword, fuzzy subsequence, no match, clear
 	view.searchInput.value = '20261218';

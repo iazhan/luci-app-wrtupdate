@@ -615,13 +615,6 @@ return view.extend({
 	notify: function(msg, type) {
 		if (ui && typeof ui.addNotification === 'function')
 			ui.addNotification(null, E('p', {}, [ msg ]), type || 'info');
-		var flashNode = this.nodes.flash;
-		if (flashNode) {
-			clearNode(flashNode);
-			var cls = type === 'danger' ? 'alert-message error' :
-				(type === 'warning' ? 'alert-message warning' : 'alert-message notice');
-			flashNode.appendChild(E('div', { 'class': cls, 'style': 'margin-bottom:8px;' }, [ msg ]));
-		}
 	},
 
 	isLocked: function() {
@@ -886,9 +879,7 @@ return view.extend({
 			'.wrtupdate-col-10,.wrtupdate-col-7,.wrtupdate-col-5,.wrtupdate-col-3{grid-column:span 1;}}'
 		].join('\n');
 
-		this.nodes.flash = E('div', {});
-		this.nodes.summary = E('div', {});
-		this.nodes.progress = E('div', {});
+		this.nodes.summary = E('div', {});		this.nodes.progress = E('div', {});
 		this.nodes.clock = E('div', { 'class': 'wrtupdate-clock' });
 		this.nodes.candidates = E('div', {});
 		this.nodes.preview = E('div', {});
@@ -1023,7 +1014,6 @@ return view.extend({
 
 		this.nodes.root = E('div', { 'class': 'wrtupdate-root' }, [
 			E('style', {}, [ css ]),
-			this.nodes.flash,
 			cards
 		]);
 		return this.nodes.root;
