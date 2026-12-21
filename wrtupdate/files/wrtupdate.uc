@@ -26,6 +26,12 @@ const DEFAULT_SYSUPGRADE = '/usr/sbin/sysupgrade';
 const LOG_MAX_BYTES = 65536;
 
 const DEFAULT_CHECKSUM_FILES = 'sha256sums_pretty.txt sha256sums.txt sha256sums SHA256SUMS';
+const MIRROR_PRESETS = [
+	{ id: 'ghproxy', label: 'gh-proxy.com', template: 'https://gh-proxy.com/{url}' },
+	{ id: 'ghfast', label: 'ghfast.top', template: 'https://ghfast.top/{url}' },
+	{ id: 'mirror-ghproxy', label: 'mirror.ghproxy.com', template: 'https://mirror.ghproxy.com/{url}' },
+	{ id: 'moeyy', label: 'github.moeyy.xyz', template: 'https://github.moeyy.xyz/{url}' }
+];
 const FIRMWARE_EXTS = ['.bin', '.itb', '.img', '.img.gz', '.tar.gz', '.trx'];
 const REJECT_TOKENS = [
 	'initramfs', 'recovery', 'factory', 'kernel', 'rootfs',
@@ -50,7 +56,8 @@ function paths() {
 		release_file: env_or('WRTUPDATE_RELEASE_FILE', DEFAULT_RELEASE_FILE),
 		board_name_file: env_or('WRTUPDATE_BOARD_NAME_FILE', DEFAULT_BOARD_NAME_FILE),
 		board_json: env_or('WRTUPDATE_BOARD_JSON', DEFAULT_BOARD_JSON),
-		sysupgrade: env_or('WRTUPDATE_SYSUPGRADE_BIN', DEFAULT_SYSUPGRADE)
+		sysupgrade: env_or('WRTUPDATE_SYSUPGRADE_BIN', DEFAULT_SYSUPGRADE),
+		selection_file: env_or('WRTUPDATE_SELECTION_FILE', '/etc/wrtupdate-selection.json')
 	};
 }
 
@@ -217,6 +224,131 @@ function strip_quotes(s) {
 }
 
 /* ------------------------------------------------------------------------- */
+/* Mirror presets / URL chains                                               */
+/* ------------------------------------------------------------------------- */
+
+function mirror_presets() {
+	let out = [];
+	for (let m in MIRROR_PRESETS)
+		push(out, { id: m.id, label: m.label, template: m.template });
+	return out;
+}
+
+function mirror_preset_by_id(id) {
+	let key = lc(trim(sprintf('%s', id || '')));
+	if (!length(key))
+		return null;
+	for (let m in MIRROR_PRESETS)
+		if (lc(sprintf('%s', m.id)) == key)
+			return m;
+	return null;
+}
+
+function normalize_mirror_mode(cfg) {
+	let mode = lc(trim(sprintf('%s', (cfg && cfg.mirror_mode) ? cfg.mirror_mode : '')));
+	if (mode == 'auto' || mode == 'direct' || mode == 'preset' || mode == 'custom')
+		return mode;
+	let custom = trim(sprintf('%s', (cfg && cfg.mirror) ? cfg.mirror : ''));
+	return length(custom) ? 'custom' : 'direct';
+}
+
+function is_github_url(url) {
+	let u = lc(trim(sprintf('%s', url || '')));
+	return index(u, 'https://github.com/') == 0 ||
+		index(u, 'http://github.com/') == 0 ||
+		index(u, 'https://raw.githubusercontent.com/') == 0 ||
+		index(u, 'https://objects.githubusercontent.com/') == 0;
+}
+
+function apply_mirror_template(template, url, asset_name) {
+	let t = trim(sprintf('%s', template || ''));
+	let u = sprintf('%s', url || '');
+	let an = sprintf('%s', asset_name || '');
+	if (!length(t) || !length(u))
+		return '';
+	if (index(t, '{url}') >= 0)
+		return join(u, split(t, '{url}'));
+	if (index(t, '{asset}') >= 0) {
+		if (!length(an))
+			return '';
+		return join(an, split(t, '{asset}'));
+	}
+	if (!length(an))
+		return '';
+	if (substr(t, length(t) - 1, 1) != '/')
+		t += '/';
+	return t + an;
+}
+
+function mirror_source_label(source) {
+	let s = trim(sprintf('%s', source || ''));
+	if (s == 'direct')
+		return 'GitHub direct';
+	if (s == 'custom')
+		return 'custom mirror';
+	if (index(s, 'preset:') == 0) {
+		let p = mirror_preset_by_id(substr(s, 7));
+		if (p)
+			return p.label;
+	}
+	return length(s) ? s : 'unknown';
+}
+
+function mirror_candidates(cfg, url, asset_name, opts) {
+	opts = opts || {};
+	let out = [];
+	let raw = sprintf('%s', url || '');
+	if (!length(raw))
+		return out;
+	let seen = {};
+	let add = function(u, source) {
+		let v = sprintf('%s', u || '');
+		if (!length(v) || seen[v])
+			return;
+		seen[v] = true;
+		push(out, { url: v, source: source });
+	};
+	let mode = normalize_mirror_mode(cfg);
+	let custom = trim(sprintf('%s', (cfg && cfg.mirror) ? cfg.mirror : ''));
+	let custom_url = length(custom) ? apply_mirror_template(custom, raw, asset_name) : '';
+	let preset = mirror_preset_by_id((cfg && cfg.mirror_preset) ? cfg.mirror_preset : '');
+	let page_only = opts.page_only ? true : false;
+	let github_ok = is_github_url(raw);
+	let add_preset = function(p) {
+		if (!p || !github_ok)
+			return;
+		if (page_only && index(p.template, '{url}') < 0)
+			return;
+		add(apply_mirror_template(p.template, raw, asset_name), 'preset:' + p.id);
+	};
+
+	if (mode == 'direct') {
+		add(raw, 'direct');
+		return out;
+	}
+	if (mode == 'custom') {
+		add(custom_url, 'custom');
+		add(raw, 'direct');
+		return out;
+	}
+	if (mode == 'preset') {
+		add_preset(preset);
+		add(raw, 'direct');
+		return out;
+	}
+	/* auto: GitHub direct first, then optional preferred preset/custom, then built-in mirrors */
+	add(raw, 'direct');
+	add_preset(preset);
+	add(custom_url, 'custom');
+	for (let p in MIRROR_PRESETS) {
+		if (preset && p.id == preset.id)
+			continue;
+		add_preset(p);
+	}
+	return out;
+}
+
+/* ------------------------------------------------------------------------- */
 /* UCI configuration                                                         */
 /* ------------------------------------------------------------------------- */
 
@@ -238,6 +370,8 @@ function config_defaults() {
 		auto_apply: '0',
 		keep_config: '1',
 		allow_downgrade: '0',
+		mirror_mode: '',
+		mirror_preset: '',
 		mirror: '',
 		proxy: '',
 		api_url: '',
@@ -310,6 +444,7 @@ function load_config(p) {
 		else if (type(v) != 'string')
 			cfg[k] = sprintf('%s', v);
 	}
+	cfg.mirror_mode = normalize_mirror_mode(cfg);
 	return cfg;
 }
 
@@ -331,7 +466,10 @@ function config_summary(cfg) {
 		auto_apply: opt_bool(cfg.auto_apply, false),
 		keep_config: opt_bool(cfg.keep_config, true),
 		allow_downgrade: opt_bool(cfg.allow_downgrade, false),
+		mirror_mode: normalize_mirror_mode(cfg),
+		mirror_preset: trim(sprintf('%s', cfg.mirror_preset || '')),
 		mirror: cfg.mirror || '',
+		mirror_presets: mirror_presets(),
 		proxy: cfg.proxy || '',
 		api_url: cfg.api_url || '',
 		web_url: cfg.web_url || '',
@@ -805,6 +943,127 @@ function version_for_asset(name, release, cfg) {
 	return v;
 }
 
+/* Build a stable template for an asset name by replacing its version /
+ * timestamp portion with "{version}".  This lets a manually remembered
+ * firmware series match newer releases even when the device does not match
+ * the currently auto-detected board. */
+function asset_template(name, cfg) {
+	let s = sprintf('%s', name || '');
+	if (!length(s))
+		return '';
+	if (cfg && cfg.version_regex && length(trim(sprintf('%s', cfg.version_regex)))) {
+		let re = compile_regex(cfg.version_regex, 'i');
+		if (re) {
+			let m = match(s, re);
+			if (m) {
+				let raw = (length(m) > 1 && m[1] != null) ? m[1] : m[0];
+				if (length(raw))
+					s = replace(s, raw, '{version}');
+			}
+		}
+	}
+	let before = s;
+	s = replace(s, /20[0-9]{2}[._-]?[01][0-9][._-]?[0-3][0-9]([T _.-]?[0-2][0-9]([._:-]?[0-5][0-9]([._:-]?[0-5][0-9])?)?)?/g, '{version}');
+	if (before == s) {
+		let v = extract_version_from_asset(name, {});
+		if (v.source != 'none' && length(v.raw))
+			s = replace(s, v.raw, '{version}');
+	}
+	return s;
+}
+
+function pick_latest_candidate(list) {
+	let best = null;
+	for (let c in list) {
+		if (!best) {
+			best = c;
+			continue;
+		}
+		let cmp = compare_versions(c.version, best.version);
+		if (cmp != null && cmp > 0)
+			best = c;
+	}
+	return best;
+}
+
+function choose_candidate(cand_all, cfg, device, preserved, remembered) {
+	let chosen = null;
+	let source = null;
+	let dev_matches = 0;
+	for (let c in cand_all)
+		if (c.device_match === true)
+			dev_matches++;
+
+	if (preserved) {
+		for (let c in cand_all)
+			if (c.name == preserved) {
+				chosen = c;
+				source = 'preserved';
+				break;
+			}
+	}
+	if (!chosen && remembered && length(remembered.template)) {
+		let mem_matches = [];
+		for (let c in cand_all)
+			if (asset_template(c.name, cfg) == remembered.template)
+				push(mem_matches, c);
+		if (length(mem_matches)) {
+			chosen = pick_latest_candidate(mem_matches);
+			source = 'remembered';
+		}
+	}
+	if (!chosen && dev_matches == 1) {
+		for (let c in cand_all)
+			if (c.device_match === true) {
+				chosen = c;
+				source = 'device';
+				break;
+			}
+	}
+	return { candidate: chosen, source: source, device_matches: dev_matches };
+}
+
+function load_selection(p) {
+	let j = read_json_file(p.selection_file);
+	if (type(j) != 'object' || !j.template || !j.asset)
+		return null;
+	return {
+		asset: sprintf('%s', j.asset),
+		template: sprintf('%s', j.template),
+		device: j.device ? sprintf('%s', j.device) : '',
+		config_name: j.config_name ? sprintf('%s', j.config_name) : '',
+		version: j.version ? sprintf('%s', j.version) : '',
+		updated_at: j.updated_at ? int(j.updated_at) : 0
+	};
+}
+
+function build_selection_record(cfg, device, cand) {
+	if (!cand || !cand.name)
+		return null;
+	let tpl = asset_template(cand.name, cfg);
+	if (!length(tpl))
+		return null;
+	let devi = '';
+	if (cand.manifest_device)
+		devi = cand.manifest_device;
+	else if (cand.device_match && device)
+		devi = device.primary || device.board_name || '';
+	return {
+		asset: cand.name,
+		template: tpl,
+		device: devi,
+		config_name: (cand.device_match && cfg && cfg.config_name) ? cfg.config_name : '',
+		version: cand.version || '',
+		updated_at: time()
+	};
+}
+
+function save_selection(p, rec) {
+	if (!rec || !length(rec.template))
+		return false;
+	return write_json_atomic(p.selection_file, rec);
+}
+
 function validate_sha256(s) {
 	if (s == null)
 		return '';
@@ -882,6 +1141,7 @@ function make_candidate(asset, version_info, cfg, extra) {
 		manifest_device: extra.manifest_device || '',
 		manifest_notes: extra.manifest_notes || '',
 		manifest_sha256: extra.manifest_sha256 || '',
+		device_match: extra.device_match ? true : false,
 		sha256: null,
 		checksum_source: 'none',
 		checksum_sources: [],
@@ -889,6 +1149,31 @@ function make_candidate(asset, version_info, cfg, extra) {
 		blocked_reason: null,
 		blocking_error: null
 	};
+}
+
+function enrich_manifest_candidate(cand, m, release, cfg) {
+	if (!cand || !m)
+		return cand;
+	let vi = { version: normalize_version(m.version || ''), raw: m.version || '', source: 'manifest' };
+	if (!length(vi.version)) {
+		vi = version_for_asset(cand.name, release, cfg);
+		vi.source = 'manifest_asset';
+	}
+	if (length(vi.version)) {
+		cand.version = vi.version;
+		cand.version_raw = vi.raw || vi.version;
+		cand.version_source = vi.source;
+	}
+	cand.manifest_used = true;
+	cand.manifest_device = m.device || '';
+	cand.manifest_notes = m.notes || '';
+	cand.manifest_sha256 = validate_sha256(m.sha256);
+	cand.notes = m.notes || '';
+	if (m.sha256 && !length(cand.manifest_sha256)) {
+		cand.blocked_reason = 'manifest_invalid_sha256';
+		cand.blocking_error = 'manifest sha256 is not a valid 64-character hex digest';
+	}
+	return cand;
 }
 
 function select_from_release(release, cfg, device, manifest_info, p) {
@@ -948,30 +1233,10 @@ function select_from_release(release, cfg, device, manifest_info, p) {
 			}
 			return false;
 		}
-		if (!asset_matches_device(asset.name, device)) {
-			if (require_it) {
-				err = 'manifest_asset_device_mismatch';
-				reason = err;
-			}
-			return false;
-		}
-		let vi = { version: normalize_version(m.version || ''), raw: m.version || '', source: 'manifest' };
-		if (!length(vi.version)) {
-			vi = version_for_asset(asset.name, release, cfg);
-			vi.source = 'manifest_asset';
-		}
-		let c = make_candidate(asset, vi, cfg, {
-			manifest_used: true,
-			manifest_device: m.device || '',
-			manifest_notes: m.notes || '',
-			manifest_sha256: validate_sha256(m.sha256)
-		});
-		if (m.sha256 && !length(c.manifest_sha256)) {
-			c.blocked_reason = 'manifest_invalid_sha256';
-			c.blocking_error = 'manifest sha256 is not a valid 64-character hex digest';
-		}
+		let vi = version_for_asset(asset.name, release, cfg);
+		let c = make_candidate(asset, vi, cfg, { device_match: true });
+		enrich_manifest_candidate(c, m, release, cfg);
 		c.scheme = 'manifest';
-		c.notes = m.notes || '';
 		push(cands, c);
 		used_manifest = manifest_info;
 		return true;
@@ -1007,12 +1272,8 @@ function select_from_release(release, cfg, device, manifest_info, p) {
 				push(rejected, { name: name, reason: 'asset_match_mismatch' });
 				continue;
 			}
-			if (!asset_matches_device(name, device)) {
-				push(rejected, { name: name, reason: 'device_mismatch' });
-				continue;
-			}
 			let vi = version_for_asset(name, release, cfg);
-			let c = make_candidate(a, vi, cfg, {});
+			let c = make_candidate(a, vi, cfg, { device_match: asset_matches_device(name, device) });
 			c.scheme = 'filename';
 			push(cands, c);
 		}
@@ -1048,12 +1309,8 @@ function select_from_release(release, cfg, device, manifest_info, p) {
 				push(rejected, { name: name, reason: 'asset_match_mismatch' });
 				continue;
 			}
-			if (!asset_matches_device(name, device)) {
-				push(rejected, { name: name, reason: 'device_mismatch' });
-				continue;
-			}
 			let vi = version_for_asset(name, release, cfg);
-			let c = make_candidate(a, vi, cfg, {});
+			let c = make_candidate(a, vi, cfg, { device_match: asset_matches_device(name, device) });
 			c.scheme = 'regex';
 			push(cands, c);
 		}
@@ -1071,15 +1328,35 @@ function select_from_release(release, cfg, device, manifest_info, p) {
 		scheme_used = 'filename';
 		try_filename();
 	} else {
-		/* auto: prefer a valid matching manifest, otherwise fall back to filename */
-		let used = false;
-		if (manifest_info && manifest_info.found)
-			used = try_manifest(false);
-		if (used) {
-			scheme_used = 'manifest';
-		} else {
-			scheme_used = 'filename';
-			try_filename();
+		/* auto: list all filename candidates, then enrich / add the manifest
+		 * asset when the manifest matches the detected device.  Other-device
+		 * assets stay visible for manual selection. */
+		scheme_used = 'filename';
+		try_filename();
+		if (manifest_info && manifest_info.found && manifest_info.valid &&
+		    manifest_device_matches(manifest_info.data.device, device)) {
+			let m = manifest_info.data;
+			let target = null;
+			for (let c in cands)
+				if (c.name == m.asset) {
+					target = c;
+					break;
+				}
+			if (!target) {
+				let ma = find_asset_by_name(release, m.asset);
+				if (ma && classify_asset_name(ma.name, cfg).ok && asset_extra_match(ma.name, cfg)) {
+					let mvi = version_for_asset(ma.name, release, cfg);
+					target = make_candidate(ma, mvi, cfg, { device_match: true });
+					target.scheme = 'manifest';
+					push(cands, target);
+				}
+			}
+			if (target) {
+				enrich_manifest_candidate(target, m, release, cfg);
+				target.device_match = true;
+				used_manifest = manifest_info;
+				scheme_used = 'manifest';
+			}
 		}
 	}
 
@@ -1197,21 +1474,10 @@ function api_endpoint(cfg, path) {
 
 function resolve_asset_url(asset, cfg) {
 	let url = asset && asset.browser_download_url ? sprintf('%s', asset.browser_download_url) : '';
-	if (!url)
+	if (!length(url))
 		return '';
-	let mirror = trim(sprintf('%s', cfg.mirror || ''));
-	if (length(mirror)) {
-		if (index(mirror, '{url}') >= 0) {
-			url = join(url, split(mirror, '{url}'));
-		} else if (index(mirror, '{asset}') >= 0) {
-			url = join(asset.name, split(mirror, '{asset}'));
-		} else {
-			if (substr(mirror, length(mirror) - 1, 1) != '/')
-				mirror += '/';
-			url = mirror + asset.name;
-		}
-	}
-	return url;
+	let list = mirror_candidates(cfg, url, asset && asset.name ? asset.name : '', {});
+	return length(list) ? list[0].url : url;
 }
 
 function curl_common_args(cfg, opts) {
@@ -1261,6 +1527,29 @@ function curl_fetch_text(url, cfg, opts) {
 			detail: substr(trim(body), 0, 300)
 		};
 	return { ok: true, body: body, http: http };
+}
+
+function curl_fetch_with_mirrors(url, cfg, opts) {
+	opts = opts || {};
+	let cands = mirror_candidates(cfg, url, opts.asset_name || '', { page_only: opts.page_only ? true : false });
+	if (!length(cands))
+		return { ok: false, error: 'no_url' };
+	let errors = [];
+	let last = null;
+	for (let c in cands) {
+		let res = curl_fetch_text(c.url, cfg, opts);
+		res.source = c.source;
+		res.url_used = c.url;
+		if (res.ok)
+			return res;
+		push(errors, c.source + ':' + (res.error || 'failed'));
+		last = res;
+		if (res.http >= 400 && res.http < 500 && res.http != 403 && res.http != 429)
+			break;
+	}
+	if (last)
+		last.mirror_errors = errors;
+	return last || { ok: false, error: 'network_error', mirror_errors: errors };
 }
 
 function fetch_api_release(cfg) {
@@ -1377,7 +1666,7 @@ function web_release_tag(cfg, web) {
 	}
 
 	let page_url = include_pre ? (web + '/' + repo + '/releases') : (web + '/' + repo + '/releases/latest');
-	let page = curl_fetch_text(page_url, cfg, { max_time: 45 });
+	let page = curl_fetch_with_mirrors(page_url, cfg, { max_time: 45, page_only: true });
 	if (page.ok) {
 		let matches = match(page.body, /\/releases\/tag\/([^"?#\s<]+)/g);
 		if (type(matches) == 'array') {
@@ -1404,12 +1693,12 @@ function fetch_web_release(cfg) {
 	let tag = tagres.tag;
 
 	let expanded_url = web + '/' + repo + '/releases/expanded_assets/' + tag;
-	let exp = curl_fetch_text(expanded_url, cfg, { max_time: 45 });
+	let exp = curl_fetch_with_mirrors(expanded_url, cfg, { max_time: 45, page_only: true });
 	let assets = [];
 	if (exp.ok)
 		assets = parse_web_asset_links(exp.body, web);
 	if (!length(assets)) {
-		let page = curl_fetch_text(web + '/' + repo + '/releases/tag/' + tag, cfg, { max_time: 45 });
+		let page = curl_fetch_with_mirrors(web + '/' + repo + '/releases/tag/' + tag, cfg, { max_time: 45, page_only: true });
 		if (page.ok)
 			assets = parse_web_asset_links(page.body, web);
 	}
@@ -1462,8 +1751,7 @@ function fetch_manifest(release, cfg, p) {
 	let asset = find_asset_by_name(release, name);
 	if (!asset)
 		return { found: false, valid: false, error: 'manifest_missing' };
-	let url = resolve_asset_url(asset, cfg);
-	let res = curl_fetch_text(url, cfg, { max_time: 30 });
+	let res = curl_fetch_with_mirrors(asset.browser_download_url || '', cfg, { max_time: 30, asset_name: asset.name });
 	if (!res.ok)
 		return { found: true, valid: false, error: 'manifest_fetch_failed', detail: res.error };
 	let j = null;
@@ -1569,8 +1857,7 @@ function attach_checksum(cand, release, cfg, cache, p) {
 		let cache_key = 'checksum:' + asset.name;
 		let content = cache[cache_key];
 		if (content == null) {
-			let url = resolve_asset_url(asset, cfg);
-			let res = curl_fetch_text(url, cfg, { max_time: 30 });
+			let res = curl_fetch_with_mirrors(asset.browser_download_url || '', cfg, { max_time: 30, asset_name: asset.name });
 			if (!res.ok) {
 				push(checksum_errors, asset.name + ':' + (res.error || 'fetch_failed'));
 				cache[cache_key] = '';
@@ -1713,6 +2000,7 @@ function base_state(cfg, p) {
 		candidates: [],
 		rejected: [],
 		selected: null,
+		remembered: null,
 		needs_selection: false,
 		blocked_reason: null,
 		blocking_error: null,
@@ -1720,6 +2008,8 @@ function base_state(cfg, p) {
 		hint: null,
 		download: null,
 		download_path: null,
+		download_source: null,
+		download_url: null,
 		applied_at: null,
 		notes: ''
 	};
@@ -1734,6 +2024,7 @@ function merge_live_status(st, cfg, p) {
 	st.current_version_source = cur.source;
 	st.config = config_summary(cfg);
 	st.scheme = cfg.scheme || 'auto';
+	st.remembered = load_selection(p);
 	st.running = task_running(p);
 	if (!st.running && index(['checking', 'downloading', 'verifying', 'precheck', 'applying'], st.phase) >= 0) {
 		st.phase = 'error';
@@ -1788,12 +2079,11 @@ function candidate_still_valid(cand, cfg, device) {
 	let cls = classify_asset_name(cand.name, cfg);
 	if (!cls.ok)
 		return { ok: false, error: 'asset_rejected:' + cls.reason };
-	if (!asset_matches_device(cand.name, device))
-		return { ok: false, error: 'device_mismatch' };
+	/* Device mismatch is no longer a hard rejection here: all release assets
+	 * are listed and the user may explicitly select another device/config.
+	 * Automatic tasks still only auto-download / auto-apply device matches. */
 	if (!asset_extra_match(cand.name, cfg))
 		return { ok: false, error: 'asset_match_mismatch' };
-	if (cand.manifest_used && cand.manifest_device && !manifest_device_matches(cand.manifest_device, device))
-		return { ok: false, error: 'manifest_device_mismatch' };
 	let scheme = cand.scheme || '';
 	if (scheme == 'regex') {
 		let rr = asset_matches_regex(cand.name, cfg);
@@ -1848,7 +2138,9 @@ function check_impl(cfg, p, opts) {
 
 	let device = detect_device(cfg, p);
 	let current = detect_current_version(cfg, p);
+	let remembered = load_selection(p);
 	state.device = device_summary(device);
+	state.remembered = remembered;
 	state.current_version = current.version;
 	state.current_version_raw = current.raw;
 	state.current_version_source = current.source;
@@ -1868,6 +2160,7 @@ function check_impl(cfg, p, opts) {
 		err_state.current_version_raw = current.raw;
 		err_state.current_version_source = current.source;
 		err_state.config = config_summary(cfg);
+		err_state.remembered = remembered;
 		err_state.log_tail = log_tail(p, 120);
 		if (save)
 			save_state(p, err_state);
@@ -1906,38 +2199,46 @@ function check_impl(cfg, p, opts) {
 		state.hint = '请检查设备/资产匹配配置，或查看候选与排除原因列表';
 	} else if (!length(cand_all)) {
 		state.error = sel.reason || 'no_matching_asset';
-		state.hint = '未找到匹配当前设备的固件资产；可在 /etc/config/wrtupdate 设置 asset_match 或 asset_regex';
+		state.hint = '未找到可用的固件资产；可在 /etc/config/wrtupdate 设置 asset_match 或 asset_regex';
 	} else {
 		let preserved = opts.preserve_selection || '';
-		let chosen = null;
-		if (length(cand_all) == 1) {
-			chosen = cand_all[0];
-		} else if (preserved) {
-			for (let c in cand_all)
-				if (c.name == preserved) {
-					chosen = c;
-					break;
-				}
-		}
+		let choice = choose_candidate(cand_all, cfg, device, preserved, remembered);
+		let chosen = choice.candidate;
+		let chosen_source = choice.source;
+		let dev_matches = choice.device_matches;
 		if (chosen) {
 			apply_selection(state, chosen, current);
 			if (state.selected && state.selected.version && !state.latest_version)
 				state.latest_version = state.selected.version;
+			if (save && chosen_source == 'remembered') {
+				let rec = build_selection_record(cfg, device, chosen);
+				if (rec && save_selection(p, rec))
+					state.remembered = rec;
+			}
 		} else {
+			let latest_cand = pick_latest_candidate(cand_all);
 			state.needs_selection = true;
 			state.selected = null;
 			state.update_available = null;
-			state.version_reason = 'multiple_candidates';
-			state.latest_version = state.release_version || '';
+			state.latest_version = (latest_cand && latest_cand.version) ? latest_cand.version : (state.release_version || '');
 			state.error = null;
-			state.hint = '匹配到多个候选固件，请先在页面选择要升级的资产';
+			if (dev_matches == 0 && length(device.identifiers)) {
+				state.version_reason = 'no_device_match_candidates';
+				state.hint = '当前识别设备未匹配到候选固件，已列出全部候选固件，请手动选择';
+			} else if (dev_matches > 1 || length(cand_all) > 1) {
+				state.version_reason = 'multiple_candidates';
+				state.hint = '匹配到多个候选固件，请先在页面选择要升级的固件';
+			} else {
+				state.version_reason = 'manual_selection_required';
+				state.hint = '请先在页面选择要升级的固件';
+			}
 		}
 	}
 
-	if (state.scheme_used == 'manifest' && sel.manifest && sel.manifest.data) {
-		if (sel.manifest.data.notes && length(sel.manifest.data.notes))
-			state.notes = sel.manifest.data.notes;
-		if (sel.manifest.data.published_at && state.release && !length(state.release.published_at))
+	if (state.selected && state.selected.manifest_used) {
+		if (state.selected.manifest_notes && length(state.selected.manifest_notes))
+			state.notes = state.selected.manifest_notes;
+		if (sel.manifest && sel.manifest.data && sel.manifest.data.published_at && state.release && !length(state.release.published_at))
 			state.release.published_at = sel.manifest.data.published_at;
 	}
 
@@ -1952,9 +2253,13 @@ function check_impl(cfg, p, opts) {
 				verified: false,
 				sha256: null,
 				downloaded_at: prev.download.downloaded_at || null,
-				verified_at: null
+				verified_at: null,
+				source: prev.download.source || prev.download_source || null,
+				url_used: prev.download.url_used || prev.download_url || null
 			};
 			state.download_path = ipath;
+			state.download_source = state.download.source;
+			state.download_url = state.download.url_used;
 		}
 	}
 	if (save && prev && prev.download && prev.download.path &&
@@ -2024,6 +2329,8 @@ function fail_task(p, state, message, cleanup_cand_name) {
 		state.error = message;
 		state.download = null;
 		state.download_path = null;
+		state.download_source = null;
+		state.download_url = null;
 		state.running = false;
 		state.log_tail = log_tail(p, 120);
 		save_state(p, state);
@@ -2073,20 +2380,24 @@ function download_impl(cfg, p, state, cand, task) {
 		fail_task(p, state, '非法资产文件名', cand.name);
 		return false;
 	}
-	let url = resolve_asset_url({
-		name: cand.name,
-		browser_download_url: cand.download_url || ''
-	}, cfg);
-	if (!length(url)) {
+	let url_opts = mirror_candidates(cfg, cand.download_url || '', cand.name, {});
+	if (!length(url_opts)) {
 		fail_task(p, state, '缺少资产下载地址', cand.name);
 		return false;
 	}
 
 	let size = cand.size && int(cand.size) > 0 ? int(cand.size) : 0;
-	if (!size)
-		size = head_content_length(url, cfg);
+	let head_tried = [];
+	if (!size) {
+		for (let u in url_opts) {
+			size = head_content_length(u.url, cfg);
+			if (size > 0)
+				break;
+			push(head_tried, u.source);
+		}
+	}
 	if (!size || size <= 0) {
-		fail_task(p, state, '无法确定资产大小，放弃下载', cand.name);
+		fail_task(p, state, sprintf('无法确定资产大小，放弃下载（已尝试: %s）', join(', ', head_tried)), cand.name);
 		return false;
 	}
 
@@ -2127,80 +2438,135 @@ function download_impl(cfg, p, state, cand, task) {
 		verified: false,
 		sha256: null,
 		downloaded_at: null,
-		verified_at: null
+		verified_at: null,
+		source: url_opts[0].source,
+		url_used: url_opts[0].url,
+		attempt: 1,
+		attempts_total: length(url_opts),
+		attempts: []
 	};
 	state.download_path = target;
+	state.download_source = url_opts[0].source;
+	state.download_url = url_opts[0].url;
 	save_state(p, state);
 	log_msg(p, sprintf('开始下载 %s (%d 字节)', cand.name, size));
-
-	let argv = ['curl', '-fsSL', '--connect-timeout', '20', '--retry', '2', '--retry-delay', '3',
-		'--speed-time', '60', '--speed-limit', '1024', '--max-time', '3600', '-o', part];
-	if (cfg.proxy && length(trim(sprintf('%s', cfg.proxy))))
-		push(argv, '-x', trim(sprintf('%s', cfg.proxy)));
-	push(argv, '-H', 'User-Agent: wrtupdate/1.0');
-	push(argv, url);
 
 	let pidfile = p.state_dir + '/download.pid';
 	let childfile = p.state_dir + '/download.child';
 	let rcfile = p.state_dir + '/download.rc';
 	let errfile = p.state_dir + '/download.err';
-	let curl_cmd = '';
-	for (let i = 0; i < length(argv); i++)
-		curl_cmd += (i ? ' ' : '') + shellquote(argv[i]);
-	let script = 'echo $$ > ' + shellquote(pidfile) +
-		'; ' + curl_cmd + ' 2>' + shellquote(errfile) +
-		' & cpid=$!; echo $cpid > ' + shellquote(childfile) +
-		'; wait $cpid; echo $? > ' + shellquote(rcfile);
-	run_shell_string('/bin/sh -c ' + shellquote(script) + ' >/dev/null 2>&1 </dev/null &');
 
-	let curl_rc = null;
-	let last_log_pct = -10;
-	let last_persist = 0;
-	while (true) {
-		if (file_exists(rcfile)) {
-			curl_rc = int(trim(readfile(rcfile) || '-1'));
+	let tried = [];
+	let curl_rc = -1;
+	let final_source = url_opts[0].source;
+	let final_url = url_opts[0].url;
+	let attempt_idx = 0;
+	while (attempt_idx < length(url_opts)) {
+		let cur = url_opts[attempt_idx];
+		curl_rc = -1;
+		final_source = cur.source;
+		final_url = cur.url;
+		cleanup_download_control(p);
+		unlink(part);
+		state.download = {
+			path: target,
+			size: size,
+			received: 0,
+			percent: 0,
+			rate_bps: 0,
+			eta_seconds: null,
+			started_at: started,
+			updated_at: time(),
+			verified: false,
+			sha256: null,
+			downloaded_at: null,
+			verified_at: null,
+			source: cur.source,
+			url_used: cur.url,
+			attempt: attempt_idx + 1,
+			attempts_total: length(url_opts),
+			attempts: tried
+		};
+		state.download_source = cur.source;
+		state.download_url = cur.url;
+		save_state(p, state);
+		log_msg(p, sprintf('下载尝试 %d/%d: %s', attempt_idx + 1, length(url_opts), cur.source));
+
+		let argv = ['curl', '-fsSL', '--connect-timeout', '20', '--retry', '2', '--retry-delay', '3',
+			'--speed-time', '60', '--speed-limit', '1024', '--max-time', '3600', '-o', part];
+		if (cfg.proxy && length(trim(sprintf('%s', cfg.proxy))))
+			push(argv, '-x', trim(sprintf('%s', cfg.proxy)));
+		push(argv, '-H', 'User-Agent: wrtupdate/1.0');
+		push(argv, cur.url);
+		let curl_cmd = '';
+		for (let i = 0; i < length(argv); i++)
+			curl_cmd += (i ? ' ' : '') + shellquote(argv[i]);
+		let script = 'echo $$ > ' + shellquote(pidfile) +
+			'; ' + curl_cmd + ' 2>' + shellquote(errfile) +
+			' & cpid=$!; echo $cpid > ' + shellquote(childfile) +
+			'; wait $cpid; echo $? > ' + shellquote(rcfile);
+		run_shell_string('/bin/sh -c ' + shellquote(script) + ' >/dev/null 2>&1 </dev/null &');
+
+		let attempt_start = time();
+		let last_log_pct = -10;
+		let last_persist = 0;
+		while (true) {
+			if (file_exists(rcfile)) {
+				curl_rc = int(trim(readfile(rcfile) || '-1'));
+				break;
+			}
+			let stp = stat(part);
+			let recv = (stp && stp.type == 'file') ? int(stp.size) : 0;
+			let elapsed = time() - attempt_start;
+			let pct = size > 0 ? int(recv * 100 / size) : 0;
+			if (pct > 100)
+				pct = 100;
+			let rate = elapsed > 0 ? int(recv / elapsed) : 0;
+			let eta = (rate > 0 && size > recv) ? int((size - recv) / rate) : null;
+			state.download.received = recv;
+			state.download.percent = pct;
+			state.download.rate_bps = rate;
+			state.download.eta_seconds = eta;
+			state.download.updated_at = time();
+			if (pct >= last_log_pct + 10 && pct < 100) {
+				log_msg(p, sprintf('下载进度: %d%% (%d/%d 字节, %d B/s)', pct, recv, size, rate));
+				last_log_pct = pct;
+			}
+			if (time() - last_persist >= 1) {
+				save_state(p, state);
+				last_persist = time();
+			}
+			if (elapsed > 3600) {
+				let cpid = trim(readfile(childfile) || '');
+				if (match(cpid, /^[0-9]+$/))
+					run_argv(['kill', cpid]);
+				curl_rc = -2;
+				break;
+			}
+			sleep(500);
+		}
+		if (curl_rc == 0)
 			break;
-		}
-		let stp = stat(part);
-		let recv = (stp && stp.type == 'file') ? int(stp.size) : 0;
-		let elapsed = time() - started;
-		let pct = size > 0 ? int(recv * 100 / size) : 0;
-		if (pct > 100)
-			pct = 100;
-		let rate = elapsed > 0 ? int(recv / elapsed) : 0;
-		let eta = (rate > 0 && size > recv) ? int((size - recv) / rate) : null;
-		state.download.received = recv;
-		state.download.percent = pct;
-		state.download.rate_bps = rate;
-		state.download.eta_seconds = eta;
-		state.download.updated_at = time();
-		if (pct >= last_log_pct + 10 && pct < 100) {
-			log_msg(p, sprintf('下载进度: %d%% (%d/%d 字节, %d B/s)', pct, recv, size, rate));
-			last_log_pct = pct;
-		}
-		if (time() - last_persist >= 1) {
-			save_state(p, state);
-			last_persist = time();
-		}
-		if (elapsed > 3600) {
-			let cpid = trim(readfile(childfile) || '');
-			if (match(cpid, /^[0-9]+$/))
-				run_argv(['kill', cpid]);
-			curl_rc = -2;
-			break;
-		}
-		sleep(500);
-	}
-	if (curl_rc != 0) {
 		let err = file_exists(errfile) ? trim(readfile(errfile) || '') : '';
 		if (length(err))
 			log_msg(p, 'curl: ' + substr(err, 0, 500));
+		push(tried, sprintf('%s(curl=%d)', cur.source, curl_rc));
+		state.download.attempts = tried;
 		unlink(part);
 		cleanup_download_control(p);
-		fail_task(p, state, sprintf('下载失败（curl=%d），请检查网络/代理/镜像后重试', curl_rc), cand.name);
+		attempt_idx++;
+		if (attempt_idx < length(url_opts))
+			log_msg(p, sprintf('来源 %s 下载失败，切换下一个来源', cur.source));
+	}
+	if (curl_rc != 0) {
+		unlink(part);
+		cleanup_download_control(p);
+		let summary = length(tried) ? join(', ', tried) : 'no_source';
+		fail_task(p, state, sprintf('下载失败（所有来源均失败: %s）', summary), cand.name);
 		return false;
 	}
 	cleanup_download_control(p);
+	state.download.attempts = tried;
 	let st = stat(part);
 	if (!st || st.type != 'file' || st.size <= 0) {
 		unlink(part);
@@ -2233,9 +2599,16 @@ function download_impl(cfg, p, state, cand, task) {
 		verified: false,
 		sha256: null,
 		downloaded_at: time(),
-		verified_at: null
+		verified_at: null,
+		source: final_source,
+		url_used: final_url,
+		attempt: attempt_idx + 1,
+		attempts_total: length(url_opts),
+		attempts: tried
 	};
 	state.download_path = target;
+	state.download_source = final_source;
+	state.download_url = final_url;
 	state.running = false;
 	state.log_tail = log_tail(p, 120);
 	save_state(p, state);
@@ -2328,7 +2701,9 @@ function verify_impl(cfg, p, state, task) {
 		verified: true,
 		sha256: actual,
 		downloaded_at: state.download ? (state.download.downloaded_at || null) : null,
-		verified_at: time()
+		verified_at: time(),
+		source: state.download ? (state.download.source || null) : null,
+		url_used: state.download ? (state.download.url_used || null) : null
 	};
 	state.download_path = ipath;
 	state.running = false;
@@ -2784,8 +3159,16 @@ function cmd_select(p, args) {
 	st.version_comparable = false;
 	st.update_available = null;
 	st.error = null;
+	st.hint = null;
 	apply_selection(st, found, cur);
 	st.latest_version = found.version || st.release_version || '';
+	let rec = build_selection_record(cfg, device, found);
+	if (rec) {
+		save_selection(p, rec);
+		st.remembered = rec;
+	}
+	if (found.manifest_notes && length(found.manifest_notes))
+		st.notes = found.manifest_notes;
 	st.log_tail = log_tail(p, 120);
 	save_state(p, st);
 	printf('%J\n', st);
@@ -2845,7 +3228,7 @@ function daemon_cycle(p, cfg) {
 	}
 	let st = check_impl(cfg, p, { task: 'daemon', in_progress: true });
 	let cand = st.selected;
-	let can_download = cand && !cand.blocked_reason && !st.error && !st.needs_selection;
+	let can_download = cand && cand.device_match === true && !cand.blocked_reason && !st.error && !st.needs_selection;
 	let cmp_now = cand ? compare_versions(cand.version, st.current_version || '') : null;
 	let is_newer = (cmp_now != null && cmp_now > 0);
 
@@ -2865,6 +3248,11 @@ function daemon_cycle(p, cfg) {
 	let fin = load_state(p) || st;
 	fin.task = null;
 	fin.running = false;
+	/* A plain daemon check finishes with phase 'checking' left over from
+	 * check_impl(in_progress=true); mark it idle so merge_live_status does
+	 * not misreport a successful automatic check as task_interrupted. */
+	if (fin.phase == 'checking')
+		fin.phase = 'idle';
 	fin.log_tail = log_tail(p, 120);
 	save_state(p, fin);
 	release_lock(p);
@@ -3007,13 +3395,44 @@ function selftest() {
 
 	/* cleanup part files */
 	eq('default manifest name', config_defaults().manifest_name, 'wrtupdate.json');
+	let murl = 'https://github.com/o/r/releases/download/t/a.itb';
+	let mc_auto = mirror_candidates({ mirror_mode: 'auto' }, murl, 'a.itb', {});
+	eq('mirror auto starts with direct', mc_auto[0].source, 'direct');
+	let mc_sources = [];
+	for (let me in mc_auto)
+		push(mc_sources, me.source);
+	ck('mirror auto has preset fallback', index(mc_sources, 'preset:ghproxy') >= 0);
+	let mc_direct = mirror_candidates({ mirror_mode: 'direct' }, murl, 'a.itb', {});
+	eq('mirror direct only one', length(mc_direct), 1);
+	let mc_preset = mirror_candidates({ mirror_mode: 'preset', mirror_preset: 'ghfast' }, murl, 'a.itb', {});
+	eq('mirror preset first', mc_preset[0].url, 'https://ghfast.top/' + murl);
+	eq('mirror preset fallback direct', mc_preset[1].source, 'direct');
+	let mc_custom = mirror_candidates({ mirror_mode: 'custom', mirror: 'https://mirror.example/{asset}' }, murl, 'a.itb', {});
+	eq('mirror custom template', mc_custom[0].url, 'https://mirror.example/a.itb');
+	let mc_legacy = normalize_mirror_mode({ mirror: 'https://mirror.example/fw' });
+	eq('legacy mirror treated as custom', mc_legacy, 'custom');
+	eq('legacy empty mirror treated as direct', normalize_mirror_mode({}), 'direct');
+	let mc_auto_custom = mirror_candidates({ mirror_mode: 'auto', mirror: 'https://mirror.example/{url}' }, murl, 'a.itb', {});
+	ck('auto includes custom mirror after direct', mc_auto_custom[1].source == 'custom' && mc_auto_custom[1].url == 'https://mirror.example/' + murl);
+	let mc_page = mirror_candidates({ mirror_mode: 'auto' }, 'https://github.com/o/r/releases/latest', '', { page_only: true });
+	ck('page mirror chain uses url templates', length(mc_page) >= 3 && index(mc_page[0].url, '/releases/latest') >= 0);
+	eq('mirror label preset', mirror_source_label('preset:ghproxy'), 'gh-proxy.com');
 	eq('factory asset rejected', classify_asset_name('immortalwrt_PT1500-H01_youhua_pt1500_h01_2p5g_factory_20261217_153209.itb', cfg0).ok, false);
 	eq('manifest missing rejected in manifest scheme', select_from_release(release, c2, dev, { found: false }, null).error, 'manifest_missing');
 	eq('auto uses valid manifest', select_from_release(release, c4, dev, mf, null).scheme_used, 'manifest');
 	eq('regex missing asset_regex', select_from_release(release, merge_obj(config_defaults(), { scheme: 'regex', repo: 'x/y', device: 'youhua_pt1500_h01_2p5g' }), dev, { found: false }, null).error, 'asset_regex_required');
 	eq('unknown scheme rejected', select_from_release(release, merge_obj(config_defaults(), { scheme: 'bogus' }), dev, { found: false }, null).error, 'unsupported_scheme');
-	eq('device mismatch rejects all candidates', length(select_from_release(release, c1, devzn, { found: false }, null).candidates), 0);
-	eq('no candidate reason', select_from_release(release, merge_obj(c1, { device: 'zn_m2' }), devzn, { found: false }, null).reason, 'no_matching_asset');
+	let s8 = select_from_release(release, c1, devzn, { found: false }, null);
+	eq('other device candidates stay listed', length(s8.candidates), 2);
+	eq('other device candidate flagged false', s8.candidates[0].device_match, false);
+	let s9 = select_from_release(release, c1, dev, { found: false }, null);
+	eq('matching device candidate flagged true', s9.candidates[0].device_match, true);
+	eq('template strips timestamp', asset_template('libwrt_ZN_M2-NOWiFi_zn_m2_sysupgrade_20261220_201115.bin', {}), 'libwrt_ZN_M2-NOWiFi_zn_m2_sysupgrade_{version}.bin');
+	eq('template stable across versions', asset_template('immortalwrt_PT1500-H01_youhua_pt1500_h01_2p5g_sysupgrade_20261217_153209.itb', {}), asset_template('immortalwrt_PT1500-H01_youhua_pt1500_h01_2p5g_sysupgrade_20261218_010000.itb', {}));
+	ck('template differs across devices', asset_template('libwrt_ZN_M2-NOWiFi_zn_m2_sysupgrade_20261220_201115.bin', {}) != asset_template('immortalwrt_PT1500-H01_youhua_pt1500_h01_2p5g_sysupgrade_20261217_153209.itb', {}));
+	let ch1 = choose_candidate(s8.candidates, c1, devzn, '', { template: asset_template('immortalwrt_PT1500-H01_youhua_pt1500_h01_2p5g_sysupgrade_20261217_153209.itb', {}) });
+	eq('remembered candidate chosen across device mismatch', ch1.source, 'remembered');
+	eq('remembered newest template candidate', ch1.candidate.version, '20261218010000');
 	eq('version_regex override', extract_version_from_asset('myfw-v2.3.4-sysupgrade.bin', { version_regex: 'v([0-9.]+)' }).version, '2.3.4');
 
 	/* checksum finalization: missing / conflict / source priority */

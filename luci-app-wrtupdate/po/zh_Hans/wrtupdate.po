@@ -1,0 +1,592 @@
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Language: zh_Hans\n"
+
+msgid "Force flash even though the version may be older or incomparable? Never power off during flashing."
+msgstr "确认强制刷写？候选版本可能更低或无法比较，刷写过程中切勿断电。"
+
+msgid "Start download, verification, precheck and flash? Never power off during flashing."
+msgstr "确认开始下载、校验、预检并刷写固件？刷写过程中切勿断电。"
+
+msgid "Operation failed: %s"
+msgstr "操作失败: %s"
+
+msgid "Background task started: %s"
+msgstr "已启动后台任务: %s"
+
+msgid "RPC failed: %s"
+msgstr "RPC 失败: %s"
+
+msgid "Selecting candidate failed: %s"
+msgstr "选择候选失败: %s"
+
+msgid "Candidate selected: %s"
+msgstr "已选择候选: %s"
+
+msgid "Cancel failed: %s"
+msgstr "取消失败: %s"
+
+msgid "Task cancelled"
+msgstr "任务已取消"
+
+msgid "Backup download failed: %s"
+msgstr "下载系统备份失败: %s"
+
+msgid "System backup downloaded: %s"
+msgstr "系统备份已下载: %s"
+
+msgid "No checksum"
+msgstr "无校验值"
+
+msgid "Manifest"
+msgstr "清单"
+
+msgid "GitHub digest"
+msgstr "GitHub digest"
+
+msgid "Checksum file: %s"
+msgstr "校验文件: %s"
+
+msgid "Configuration saved"
+msgstr "配置已保存"
+
+msgid "Failed to save configuration: %s"
+msgstr "保存配置失败: %s"
+
+msgid "Configuration reloaded"
+msgstr "配置已重新加载"
+
+msgid "Failed to reload configuration: %s"
+msgstr "重新加载配置失败: %s"
+
+msgid "Progress"
+msgstr "进度"
+
+msgid "Check for Updates"
+msgstr "检查更新"
+
+msgid "Preview Detection"
+msgstr "测试识别/预览"
+
+msgid "Download"
+msgstr "下载"
+
+msgid "Verify SHA-256"
+msgstr "校验 SHA-256"
+
+msgid "Upgrade"
+msgstr "升级"
+
+msgid "Cancel Task"
+msgstr "取消任务"
+
+msgid "Download System Backup"
+msgstr "下载系统备份"
+
+msgid "Save Configuration"
+msgstr "保存配置"
+
+msgid "Reload"
+msgstr "重新加载"
+
+msgid "Search assets (space separated keywords)"
+msgstr "搜索固件（空格分隔多个关键词）"
+
+msgid "System and Release Status"
+msgstr "系统与 Release 状态"
+
+msgid "Allow forced flash or downgrade (manual upgrades only; automatic tasks never force)"
+msgstr "允许强制刷写或降级（仅手动升级生效，自动任务始终不使用强制）"
+
+msgid "Basic Configuration"
+msgstr "基础配置"
+
+msgid "Network and Mirror (optional)"
+msgstr "网络与镜像（可选）"
+
+msgid "Candidates"
+msgstr "候选固件"
+
+msgid "Clear"
+msgstr "清除"
+
+msgid "Detection Preview"
+msgstr "识别预览"
+
+msgid "Live Log"
+msgstr "实时日志"
+
+msgid "Firmware Online Upgrade"
+msgstr "固件在线升级"
+
+msgid "Generic OpenWrt / ImmortalWrt online upgrade with device detection, asset matching, SHA-256 verification and sysupgrade -T precheck."
+msgstr "通用 OpenWrt / ImmortalWrt 在线升级：自动识别设备与版本，支持资产匹配、SHA-256 校验与 sysupgrade -T 预检。"
+
+msgid "Failed to read wrtupdate status: %s"
+msgstr "无法读取 wrtupdate 状态: %s"
+
+msgid "Download ETA %s"
+msgstr "下载剩余约 %s"
+
+msgid "Elapsed %s"
+msgstr "已用时 %s"
+
+msgid "Writing firmware, do not power off"
+msgstr "正在写入固件，请勿断电"
+
+msgid "Rebooting, about %s seconds left"
+msgstr "预计 %s 秒后重启完成"
+
+msgid "Device is rebooting, refresh shortly"
+msgstr "设备正在重启，请稍后刷新页面"
+
+msgid "Not checked yet"
+msgstr "尚未检查更新"
+
+msgid "Task in progress: %s"
+msgstr "任务进行中: %s"
+
+msgid "Check or task error: %s"
+msgstr "检查/任务错误: %s"
+
+msgid "Multiple candidate firmwares found; choose one first"
+msgstr "匹配到多个候选固件，请先选择要升级的固件"
+
+msgid "Candidate blocked: %s"
+msgstr "候选被阻止: %s"
+
+msgid "New version available: %s"
+msgstr "发现新版本: %s"
+
+msgid "Candidate found, but versions cannot be compared reliably (auto flash disabled)"
+msgstr "发现候选固件，但版本无法可靠比较（已禁用自动刷写）"
+
+msgid "Already running the latest version"
+msgstr "当前已是最新版本"
+
+msgid "Candidate version is older than the current version (downgrade refused unless forced)"
+msgstr "候选版本低于当前版本（除非强制，否则拒绝降级）"
+
+msgid "Flash triggered, system is rebooting"
+msgstr "刷写已触发，系统即将重启"
+
+msgid "Device ID"
+msgstr "设备标识"
+
+msgid "Current Version"
+msgstr "当前版本"
+
+msgid "Candidate Version"
+msgstr "最新/候选版本"
+
+msgid "Published At"
+msgstr "发布时间"
+
+msgid "Checksum Source"
+msgstr "校验值来源"
+
+msgid "Last Check"
+msgstr "最近检查"
+
+msgid "Target Asset"
+msgstr "目标资产"
+
+msgid "Release Notes"
+msgstr "更新说明"
+
+msgid "File: %s"
+msgstr "文件: %s"
+
+msgid "Size: %s"
+msgstr "大小: %s"
+
+msgid "Received: %s"
+msgstr "已下载: %s"
+
+msgid "Verified: %s"
+msgstr "已校验: %s"
+
+msgid "%s / %s"
+msgstr "%s / %s"
+
+msgid "Last firmware:"
+msgstr "上次升级/选择的固件: "
+
+msgid "No firmware remembered yet"
+msgstr "尚未记录上次升级固件"
+
+msgid "History:"
+msgstr "历史记录:"
+
+msgid "Filter Last Firmware"
+msgstr "筛选上次固件"
+
+msgid "No candidates: %s"
+msgstr "没有候选: %s"
+
+msgid "No candidate assets yet. Click \"Check for Updates\"."
+msgstr "暂无候选固件，请点击“检查更新”。"
+
+msgid "No candidate matches the current filter."
+msgstr "当前筛选条件没有匹配的候选固件。"
+
+msgid "Asset"
+msgstr "固件"
+
+msgid "Version"
+msgstr "版本"
+
+msgid "Size"
+msgstr "大小"
+
+msgid "Checksum"
+msgstr "校验"
+
+msgid "Action"
+msgstr "操作"
+
+msgid "selected"
+msgstr "已选择"
+
+msgid "last upgraded"
+msgstr "上次升级"
+
+msgid "Select"
+msgstr "选择"
+
+msgid "Rejected assets (%s)"
+msgstr "未匹配资产 (%s)"
+
+msgid "Click \"Preview Detection\" to identify the device and candidate without downloading."
+msgstr "点击“测试识别/预览”只识别设备与候选固件，不会下载。"
+
+msgid "Preview Time"
+msgstr "预览时间"
+
+msgid "Detected Device"
+msgstr "识别设备"
+
+msgid "Scheme"
+msgstr "匹配方案"
+
+msgid "Candidate Asset"
+msgstr "候选固件"
+
+msgid "multiple candidates, selection required"
+msgstr "多个候选，需选择"
+
+msgid "Message"
+msgstr "信息"
+
+msgid "(no log yet)"
+msgstr "（暂无日志）"
+
+msgid "Idle"
+msgstr "空闲"
+
+msgid "Checking for updates"
+msgstr "正在检查更新"
+
+msgid "Downloading firmware"
+msgstr "正在下载固件"
+
+msgid "Downloaded, waiting for verification"
+msgstr "下载完成，等待校验"
+
+msgid "Verifying SHA-256"
+msgstr "正在校验 SHA-256"
+
+msgid "Verified, waiting for precheck"
+msgstr "校验通过，等待预检"
+
+msgid "Running sysupgrade -T precheck"
+msgstr "正在执行 sysupgrade -T 预检"
+
+msgid "Precheck passed, waiting to flash"
+msgstr "预检通过，等待刷写"
+
+msgid "Running sysupgrade, do not power off"
+msgstr "正在执行 sysupgrade 刷写，请勿断电"
+
+msgid "Task failed"
+msgstr "任务失败"
+
+msgid "Repository is not configured; set the GitHub repository in Basic Configuration"
+msgstr "尚未配置仓库，请在“基础配置”填写 GitHub 仓库"
+
+msgid "Another background task is running; wait or cancel it"
+msgstr "已有后台任务运行中，请等待完成或取消"
+
+msgid "No verifiable SHA-256 checksum found; publish sha256sums_pretty.txt or disable Require checksum"
+msgstr "缺少可验证的 SHA-256，请发布 sha256sums_pretty.txt 或关闭“要求 SHA-256 校验”"
+
+msgid "SHA-256 values from different sources conflict; upgrade refused"
+msgstr "不同来源的 SHA-256 不一致，已拒绝升级"
+
+msgid "No asset matches the current device; check device, asset match or asset regex"
+msgstr "没有匹配当前设备的固件，请检查设备标识、资产匹配或资产正则"
+
+msgid "Asset does not match this device; refused"
+msgstr "固件与当前设备不匹配，已拒绝"
+
+msgid "The device in wrtupdate.json does not match this device"
+msgstr "wrtupdate.json 中的设备与当前设备不匹配"
+
+msgid "The asset referenced by wrtupdate.json is missing from the release"
+msgstr "wrtupdate.json 指向的固件在 Release 中不存在"
+
+msgid "No usable wrtupdate.json manifest found"
+msgstr "未找到可用的 wrtupdate.json 清单"
+
+msgid "Multiple candidate firmwares found; select one first"
+msgstr "存在多个候选固件，请先选择一个"
+
+msgid "Versions are not reliably comparable; automatic flashing is disabled"
+msgstr "版本无法可靠比较，已禁用自动刷写"
+
+msgid "Automatic downgrade refused"
+msgstr "已拒绝自动降级"
+
+msgid "Already on the latest version"
+msgstr "当前已是最新版本"
+
+msgid "Scheme regex requires an asset regex"
+msgstr "regex 方案必须配置资产正则"
+
+msgid "Asset regex is not a valid regular expression"
+msgstr "资产正则不是合法表达式"
+
+msgid "Unsupported asset scheme"
+msgstr "不支持的资产识别方案"
+
+msgid "GitHub Repository"
+msgstr "GitHub 仓库"
+
+msgid "Repository in owner/repo form"
+msgstr "owner/repo 形式的仓库地址"
+
+msgid "owner/repo"
+msgstr "owner/repo"
+
+msgid "Override detected device; leave empty to auto-detect"
+msgstr "手动覆盖识别到的设备；留空自动识别"
+
+msgid "Config Name"
+msgstr "配置名称"
+
+msgid "Build config hint, e.g. PT1500-H01"
+msgstr "构建配置名提示，例如 PT1500-H01"
+
+msgid "Asset Scheme"
+msgstr "固件识别方案"
+
+msgid "How release assets are selected"
+msgstr "选择 Release 中固件资产的方式"
+
+msgid "auto (manifest, then filename)"
+msgstr "auto（优先清单，再按文件名）"
+
+msgid "filename"
+msgstr "按文件名"
+
+msgid "manifest"
+msgstr "清单"
+
+msgid "regex"
+msgstr "正则"
+
+msgid "Manifest Name"
+msgstr "清单文件名"
+
+msgid "Optional manifest asset name, default wrtupdate.json"
+msgstr "可选清单资产名，默认 wrtupdate.json"
+
+msgid "Asset Match"
+msgstr "资产匹配"
+
+msgid "Extra asset substring or regex filter"
+msgstr "额外的资产子串或正则过滤条件"
+
+msgid "Asset Regex"
+msgstr "资产正则"
+
+msgid "Custom asset regex (required for regex scheme)"
+msgstr "自定义资产正则（regex 方案必填）"
+
+msgid "Version Regex"
+msgstr "版本正则"
+
+msgid "Regex to extract version from asset name or tag"
+msgstr "从固件名或 Release 标签提取版本的正则"
+
+msgid "Checksum Files"
+msgstr "校验文件"
+
+msgid "Space-separated checksum asset names"
+msgstr "以空格分隔的校验文件名"
+
+msgid "Mirror"
+msgstr "下载镜像"
+
+msgid "Download mirror prefix or template ({url} / {asset})"
+msgstr "下载镜像前缀或模板（{url} / {asset}）"
+
+msgid "HTTP Proxy"
+msgstr "HTTP 代理"
+
+msgid "curl proxy URL, e.g. http://127.0.0.1:7890"
+msgstr "curl 代理地址，例如 http://127.0.0.1:7890"
+
+msgid "API URL"
+msgstr "API 地址"
+
+msgid "GitHub Enterprise API base (may contain {repo})"
+msgstr "GitHub Enterprise API 基址（可包含 {repo}）"
+
+msgid "Web URL"
+msgstr "网页地址"
+
+msgid "Optional web fallback base override"
+msgstr "可选网页兜底基址覆盖"
+
+msgid "Token File"
+msgstr "Token 文件"
+
+msgid "Read-only GitHub token file path; never logged"
+msgstr "只读 GitHub token 文件路径，不写入日志"
+
+msgid "Keep configuration"
+msgstr "保留配置升级"
+
+msgid "Preserve configuration during sysupgrade"
+msgstr "sysupgrade 时保留配置"
+
+msgid "Require SHA-256 checksum"
+msgstr "要求 SHA-256 校验"
+
+msgid "Refuse upgrade when no checksum source exists"
+msgstr "缺少校验来源时拒绝升级"
+
+msgid "Allow manual downgrade"
+msgstr "允许手动降级"
+
+msgid "Allow manual upgrade to an older version"
+msgstr "允许手动升级到更低版本"
+
+msgid "Include pre-releases"
+msgstr "包含预发布版本"
+
+msgid "Include prerelease releases when checking updates"
+msgstr "检查更新时包含 prerelease"
+
+msgid "Daily automatic check"
+msgstr "每日自动检查"
+
+msgid "procd daily check with jitter; never flashes silently"
+msgstr "procd 每日检查（带随机抖动），绝不静默刷机"
+
+msgid "Auto download after check"
+msgstr "检查后自动下载"
+
+msgid "Download and verify after finding a candidate"
+msgstr "发现候选固件后自动下载并校验"
+
+msgid "Auto flash after checks"
+msgstr "校验后自动刷写"
+
+msgid "Explicit opt-in; still runs device match, SHA-256 and sysupgrade -T"
+msgstr "显式开启后生效，仍执行设备匹配、SHA-256 与 sysupgrade -T 预检"
+
+msgid "No changes to save"
+msgstr "没有需要保存的修改"
+
+msgid "Previous task did not finish cleanly (reboot or process interruption); click Check for Updates again"
+msgstr "上一次任务未正常结束（可能重启或进程被中断）；请重新点击“检查更新”"
+
+msgid "Selected firmware does not match the detected device. Continue with download, precheck and flash? Never power off during flashing."
+msgstr "所选固件与当前识别设备不匹配。仍要继续下载、预检并刷写吗？刷写过程中切勿断电。"
+
+msgid "This firmware does not match the currently detected device. Select it anyway? sysupgrade -T precheck is still required before flashing."
+msgstr "该固件与当前识别设备不匹配。仍要选择吗？刷写前仍会执行 sysupgrade -T 预检。"
+
+msgid "Only show current detected device"
+msgstr "只显示当前识别的设备"
+
+msgid "Please select a firmware from the candidate list"
+msgstr "请从候选固件列表中选择要升级的固件"
+
+msgid "No firmware matched the detected device; all candidates are shown for manual selection."
+msgstr "当前识别设备没有匹配到固件，已列出全部候选供手动选择。"
+
+msgid "Selected firmware does not match the detected device; manual selection, sysupgrade -T precheck still required."
+msgstr "所选固件与当前识别设备不匹配（手动选择），刷写前仍会执行 sysupgrade -T 预检。"
+
+msgid "not detected"
+msgstr "未识别到设备"
+
+msgid "Remembered device: %s"
+msgstr "记住的设备: %s"
+
+msgid "Remembered config: %s"
+msgstr "记住的配置: %s"
+
+msgid "No firmware matches the currently detected device. Uncheck \"Only show current detected device\" to view all firmware."
+msgstr "当前识别设备没有匹配固件。取消勾选“只显示当前识别的设备”可查看全部固件。"
+
+msgid "Other device"
+msgstr "其他设备"
+
+msgid "Firmware Status"
+msgstr "运行状态"
+
+msgid "Firmware Settings"
+msgstr "升级设置"
+
+msgid "Firmware Logs"
+msgstr "运行日志"
+
+msgid "Upgrade Actions"
+msgstr "升级操作"
+
+msgid "Upgrade Options"
+msgstr "升级选项"
+
+msgid "Mirror Mode"
+msgstr "镜像模式"
+
+msgid "Mirror behavior: auto uses GitHub first, then falls back to built-in mirrors; direct never uses mirrors"
+msgstr "镜像策略：auto 优先直连 GitHub，失败后自动回退内置镜像；direct 从不使用镜像"
+
+msgid "auto (GitHub first, then mirrors)"
+msgstr "自动（优先 GitHub，失败后使用镜像）"
+
+msgid "direct (no mirror)"
+msgstr "直连（不使用镜像）"
+
+msgid "preset (selected built-in mirror)"
+msgstr "内置镜像（固定使用所选镜像）"
+
+msgid "custom (custom template or prefix)"
+msgstr "自定义（模板或前缀）"
+
+msgid "Built-in Mirror"
+msgstr "内置镜像"
+
+msgid "Built-in mirror tried first; falls back to GitHub direct if it fails"
+msgstr "优先使用选中的内置镜像，失败后回退 GitHub 直连"
+
+msgid "Custom Mirror"
+msgstr "自定义镜像"
+
+msgid "Custom mirror prefix or template ({url} / {asset}); used by Custom mode or as Auto fallback"
+msgstr "自定义镜像前缀或模板（{url} / {asset}），用于自定义模式或自动模式回退"
+
+msgid "Source: %s"
+msgstr "下载来源: %s"
+
+msgid "GitHub direct"
+msgstr "GitHub 直连"
+
+msgid "Custom mirror"
+msgstr "自定义镜像"

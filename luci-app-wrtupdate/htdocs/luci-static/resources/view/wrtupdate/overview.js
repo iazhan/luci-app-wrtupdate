@@ -3,6 +3,7 @@
 'require rpc';
 'require poll';
 'require ui';
+'require uci';
 
 var callStatus = rpc.declare({
 	object: 'luci.wrtupdate',
@@ -46,376 +47,194 @@ var PHASE_PERCENT = {
 	cancelled: 100
 };
 
-var OPTION_KEYS = [
-	'scheme', 'repo', 'device', 'config_name', 'asset_match', 'asset_regex',
-	'manifest_name', 'version_regex', 'checksum_files', 'require_checksum',
-	'include_prerelease', 'auto_check', 'auto_download', 'auto_apply',
-	'keep_config', 'allow_downgrade', 'mirror', 'proxy', 'api_url',
-	'web_url', 'token_file'
+var PHASE_MSG = {
+	idle: 'Idle',
+	checking: 'Checking for updates',
+	downloading: 'Downloading firmware',
+	downloaded: 'Downloaded, waiting for verification',
+	verifying: 'Verifying SHA-256',
+	verified: 'Verified, waiting for precheck',
+	precheck: 'Running sysupgrade -T precheck',
+	prechecked: 'Precheck passed, waiting to flash',
+	applying: 'Running sysupgrade, do not power off',
+	applied: 'Flash triggered, system is rebooting',
+	error: 'Task failed',
+	cancelled: 'Task cancelled'
+};
+
+var ERROR_MSG = {
+	repo_not_configured: 'Repository is not configured; set the GitHub repository in Basic Configuration',
+	task_busy: 'Another background task is running; wait or cancel it',
+	checksum_missing: 'No verifiable SHA-256 checksum found; publish sha256sums_pretty.txt or disable Require checksum',
+	checksum_conflict: 'SHA-256 values from different sources conflict; upgrade refused',
+	no_matching_asset: 'No asset matches the current device; check device, asset match or asset regex',
+	device_mismatch: 'Asset does not match this device; refused',
+	manifest_device_mismatch: 'The device in wrtupdate.json does not match this device',
+	manifest_asset_missing: 'The asset referenced by wrtupdate.json is missing from the release',
+	manifest_missing: 'No usable wrtupdate.json manifest found',
+	multiple_candidates: 'Multiple candidate firmwares found; select one first',
+	version_incomparable: 'Versions are not reliably comparable; automatic flashing is disabled',
+	downgrade_refused: 'Automatic downgrade refused',
+	already_current: 'Already on the latest version',
+	asset_regex_required: 'Scheme regex requires an asset regex',
+	invalid_asset_regex: 'Asset regex is not a valid regular expression',
+	unsupported_scheme: 'Unsupported asset scheme',
+	task_interrupted: 'Previous task did not finish cleanly (reboot or process interruption); click Check for Updates again'
+};
+
+var CONFIG_FIELDS = [
+	{ key: 'repo', label: 'GitHub Repository', desc: 'Repository in owner/repo form', placeholder: 'owner/repo', full: true },
+	{ key: 'device', label: 'Device ID', desc: 'Override detected device; leave empty to auto-detect' },
+	{ key: 'config_name', label: 'Config Name', desc: 'Build config hint, e.g. PT1500-H01' },
+	{
+		key: 'scheme', type: 'select', label: 'Asset Scheme', desc: 'How release assets are selected',
+		options: [
+			{ value: 'auto', label: 'auto (manifest, then filename)' },
+			{ value: 'filename', label: 'filename' },
+			{ value: 'manifest', label: 'manifest' },
+			{ value: 'regex', label: 'regex' }
+		]
+	},
+	{ key: 'manifest_name', label: 'Manifest Name', desc: 'Optional manifest asset name, default wrtupdate.json' },
+	{ key: 'asset_match', label: 'Asset Match', desc: 'Extra asset substring or regex filter' },
+	{ key: 'asset_regex', label: 'Asset Regex', desc: 'Custom asset regex (required for regex scheme)' },
+	{ key: 'version_regex', label: 'Version Regex', desc: 'Regex to extract version from asset name or tag' },
+	{ key: 'checksum_files', label: 'Checksum Files', desc: 'Space-separated checksum asset names', full: true }
 ];
 
-var ERR_KEYS = {
-	repo_not_configured: 'err_repo_not_configured',
-	task_busy: 'err_task_busy',
-	checksum_missing: 'err_checksum_missing',
-	checksum_conflict: 'err_checksum_conflict',
-	no_matching_asset: 'err_no_matching_asset',
-	device_mismatch: 'err_device_mismatch',
-	manifest_device_mismatch: 'err_manifest_device_mismatch',
-	manifest_asset_missing: 'err_manifest_asset_missing',
-	manifest_missing: 'err_manifest_missing',
-	multiple_candidates: 'err_multiple_candidates',
-	version_incomparable: 'err_version_incomparable',
-	downgrade_refused: 'err_downgrade_refused',
-	already_current: 'err_already_current',
-	asset_regex_required: 'err_asset_regex_required',
-	invalid_asset_regex: 'err_invalid_asset_regex',
-	unsupported_scheme: 'err_unsupported_scheme'
-};
-
-var STRINGS = {
-	zh: {
-		title: '固件在线升级',
-		subtitle: '通用 OpenWrt / ImmortalWrt 在线升级：自动识别设备与版本，支持 filename / manifest / regex 资产匹配、SHA-256 校验与 sysupgrade -T 预检；不做固定分区假设。',
-		lang_label: '界面语言',
-		lang_zh: '中文',
-		lang_en: 'English',
-		sec_status: '状态概览',
-		sec_progress: '进度与倒计时',
-		sec_actions: '操作',
-		sec_candidates: '候选与资产',
-		sec_preview: '识别预览',
-		sec_log: '实时日志',
-		sec_config: '配置摘要（/etc/config/wrtupdate）',
-		btn_check: '检查更新',
-		btn_preview: '测试识别/预览',
-		btn_download: '下载',
-		btn_verify: '校验 SHA-256',
-		btn_upgrade: '升级',
-		btn_cancel: '取消任务',
-		btn_backup: '下载系统备份',
-		btn_select: '选择',
-		btn_use_last: '筛选上次固件',
-		btn_clear: '清除筛选',
-		lbl_force: '允许强制刷写/降级（仅手动升级生效，自动任务始终不使用强制）',
-		lbl_search: '模糊搜索候选（空格分隔多个关键词）',
-		search_placeholder: '输入资产名或版本关键词，例如 sysupgrade 20261217',
-		actions_hint: '页面只通过 rpcd 方法触发固定后台任务，不直接在浏览器执行 shell 命令。配置请在 /etc/config/wrtupdate 中修改。',
-		remembered_prefix: '上次升级/选择的固件:',
-		remembered_none: '尚未记录上次升级固件，选择或升级后会自动记住。',
-		history_prefix: '历史记录:',
-		candidates_count: '显示 {0} / {1} 个候选',
-		candidates_none: '暂无候选资产，请点击“检查更新”。',
-		candidates_nomatch: '当前筛选条件没有匹配的候选，请调整关键词或点击“清除筛选”。',
-		candidates_nofilter: '没有候选: {0}',
-		rejected_title: '未匹配资产 ({0})',
-		col_asset: '资产',
-		col_version: '版本',
-		col_size: '大小',
-		col_checksum: '校验来源 / 状态',
-		col_action: '操作',
-		selected_badge: '（已选择）',
-		remembered_badge: '上次升级',
-		dev_identifier: '设备标识',
-		dev_board_name: 'board_name',
-		dev_aliases: '设备别名',
-		dev_target: '目标平台',
-		cur_version: '当前版本',
-		latest_version: '最新/候选版本',
-		status_label: '状态',
-		last_check: '最近检查',
-		release_tag: 'Release 标签',
-		release_published: '发布时间',
-		release_source: 'Release 来源',
-		release_source_web: '网页兜底',
-		notes: '更新说明',
-		hint: '提示',
-		error_label: '错误',
-		blocked_label: '阻止原因',
-		phase_idle: '空闲',
-		phase_checking: '正在检查更新',
-		phase_downloading: '正在下载固件',
-		phase_downloaded: '下载完成，等待校验',
-		phase_verifying: '正在校验 SHA-256',
-		phase_verified: '校验通过，等待预检',
-		phase_precheck: '正在执行 sysupgrade -T 预检',
-		phase_prechecked: '预检通过，等待刷写',
-		phase_applying: '正在执行 sysupgrade 刷写，请勿断电',
-		phase_applied: '刷写已触发，系统即将重启',
-		phase_error: '任务失败',
-		phase_cancelled: '任务已取消',
-		status_running: '任务进行中: {0}',
-		status_error: '检查/任务错误: {0}',
-		status_needs_selection: '匹配到多个候选固件，请选择要升级的资产',
-		status_blocked: '候选被阻止: {0}',
-		status_update_available: '发现新版本: {0}',
-		status_incomparable: '发现候选固件，但无法可靠比较版本（禁止自动刷写，手动需勾选强制）',
-		status_same: '当前已是最新版本（如需重刷请勾选强制）',
-		status_older: '候选版本低于当前版本（默认禁止降级，可勾选强制）',
-		status_idle: '尚未检查更新',
-		progress_file: '固件文件',
-		progress_size: '文件大小',
-		progress_received: '已下载 / 速率',
-		progress_verify: '校验状态',
-		progress_download_time: '下载时间',
-		progress_verify_time: '校验时间',
-		progress_target: '目标资产',
-		progress_applied_time: '刷写触发时间',
-		clock_eta: '下载剩余约 {0}',
-		clock_elapsed: '已用时 {0}',
-		clock_reboot: '预计 {0} 秒后重启完成',
-		clock_rebooting: '设备正在重启，请稍后刷新页面',
-		clock_apply_wait: '正在写入固件，请勿断电',
-		verified_yes: '已通过',
-		verified_no: '未校验',
-		checksum_source_manifest: 'manifest',
-		checksum_source_digest: 'GitHub digest',
-		checksum_source_file: '校验文件: {0}',
-		checksum_none: '无校验值',
-		preview_empty: '点击“测试识别/预览”只识别设备与候选资产，不会下载固件。',
-		preview_time: '预览时间',
-		preview_device: '识别设备',
-		preview_current: '当前版本',
-		preview_scheme: '匹配方案',
-		preview_version: '候选版本',
-		preview_asset: '候选资产',
-		preview_multiple: '多个候选，需选择',
-		preview_checksum: '校验值来源',
-		preview_error: '错误/提示',
-		log_empty: '（暂无日志）',
-		config_value: '当前值',
-		config_help: '说明',
-		configured: '已配置 token_file',
-		not_configured: '未配置',
-		auto_yes: '是',
-		auto_no: '否',
-		confirm_upgrade: '确认开始下载、校验、预检并刷写固件？刷写过程中切勿断电。',
-		confirm_force: '确认强制刷写？当前版本可能高于候选版本或无法比较，刷写过程中切勿断电。',
-		notify_started: '已启动后台任务: {0}',
-		notify_failed: '操作失败: {0}',
-		notify_rpc_failed: 'RPC 失败: {0}',
-		notify_selected: '已选择候选: {0}',
-		notify_select_failed: '选择候选失败: {0}',
-		notify_cancelled: '已取消任务',
-		notify_cancel_failed: '取消失败: {0}',
-		notify_backup_ok: '系统备份已下载: {0}',
-		notify_backup_failed: '下载系统备份失败: {0}',
-		notify_status_failed: '无法读取 wrtupdate 状态: {0}',
-		err_repo_not_configured: '尚未配置 repo，请在 /etc/config/wrtupdate 设置 option repo',
-		err_task_busy: '已有后台任务在运行，请等待完成或取消',
-		err_checksum_missing: '缺少可验证的 SHA-256；请发布 sha256sums_pretty.txt 或显式设置 require_checksum=0',
-		err_checksum_conflict: '不同来源的 SHA-256 不一致，已拒绝升级',
-		err_no_matching_asset: '没有匹配当前设备的资产；检查 device/asset_match/asset_regex 配置',
-		err_device_mismatch: '资产与当前设备不匹配，已拒绝',
-		err_manifest_device_mismatch: 'wrtupdate.json 中的 device 与当前设备不匹配',
-		err_manifest_asset_missing: 'wrtupdate.json 指向的资产在 Release 中不存在',
-		err_manifest_missing: '未找到可用的 wrtupdate.json 清单',
-		err_multiple_candidates: '存在多个候选固件，请先选择资产',
-		err_version_incomparable: '版本无法可靠比较，禁止自动刷写',
-		err_downgrade_refused: '禁止自动降级',
-		err_already_current: '当前已是最新版本',
-		err_asset_regex_required: 'regex 方案必须配置 asset_regex',
-		err_invalid_asset_regex: 'asset_regex 不是合法正则',
-		err_unsupported_scheme: '不支持的 scheme 配置',
-		cfg_scheme: '资产识别方案：auto | filename | manifest | regex',
-		cfg_repo: 'GitHub 仓库，owner/repo 形式',
-		cfg_device: '手动设备标识覆盖；留空自动读取 board_name / board.json',
-		cfg_config_name: '构建配置名提示，例如 PT1500-H01',
-		cfg_asset_match: '额外资产匹配子串或正则',
-		cfg_asset_regex: '自定义资产正则；regex 方案必填',
-		cfg_manifest_name: 'Release 内可选清单文件名，默认 wrtupdate.json',
-		cfg_version_regex: '从资产名或 Release tag 提取版本的正则（捕获组优先）',
-		cfg_checksum_files: '空格分隔的校验文件名列表，另自动尝试 <asset>.sha256',
-		cfg_require_checksum: '1 缺少校验值时拒绝升级；0 允许仅执行 sysupgrade -T',
-		cfg_include_prerelease: '是否在检查更新时包含 prerelease',
-		cfg_auto_check: 'procd 每日自动检查（带随机抖动），只更新状态不静默刷机',
-		cfg_auto_download: '检查发现可升级候选后自动下载并校验',
-		cfg_auto_apply: '必须显式设为 1 才自动刷写；仍完整执行设备匹配、SHA-256 与 sysupgrade -T',
-		cfg_keep_config: '1 保留配置；0 在固件 sysupgrade 支持 -n 时不保留配置',
-		cfg_allow_downgrade: '1 允许手动升级到更低版本；自动任务始终不降级',
-		cfg_mirror: '下载镜像前缀或模板（{url} / {asset}）',
-		cfg_proxy: 'curl HTTP 代理地址',
-		cfg_api_url: 'GitHub Enterprise API 基址（可含 {repo} 模板）',
-		cfg_web_url: '网页兜底基址覆盖（可选）',
-		cfg_token_file: '只读 GitHub token 文件路径，仅用于 API 请求，不写入日志'
+var ADVANCED_FIELDS = [
+	{
+		key: 'mirror_mode', type: 'select', label: 'Mirror Mode',
+		desc: 'Mirror behavior: auto uses GitHub first, then falls back to built-in mirrors; direct never uses mirrors',
+		options: [
+			{ value: 'auto', label: 'auto (GitHub first, then mirrors)' },
+			{ value: 'direct', label: 'direct (no mirror)' },
+			{ value: 'preset', label: 'preset (selected built-in mirror)' },
+			{ value: 'custom', label: 'custom (custom template or prefix)' }
+		]
 	},
-	en: {
-		title: 'Online Firmware Upgrade',
-		subtitle: 'Generic OpenWrt / ImmortalWrt online upgrade: auto-detects device and version, supports filename / manifest / regex asset matching, SHA-256 verification and sysupgrade -T precheck; no fixed partition assumptions.',
-		lang_label: 'Language',
-		lang_zh: '中文',
-		lang_en: 'English',
-		sec_status: 'Status',
-		sec_progress: 'Progress & Countdown',
-		sec_actions: 'Actions',
-		sec_candidates: 'Candidates & Assets',
-		sec_preview: 'Recognition Preview',
-		sec_log: 'Live Log',
-		sec_config: 'Config Summary (/etc/config/wrtupdate)',
-		btn_check: 'Check for Updates',
-		btn_preview: 'Test Detection / Preview',
-		btn_download: 'Download',
-		btn_verify: 'Verify SHA-256',
-		btn_upgrade: 'Upgrade',
-		btn_cancel: 'Cancel Task',
-		btn_backup: 'Download System Backup',
-		btn_select: 'Select',
-		btn_use_last: 'Filter Last Firmware',
-		btn_clear: 'Clear Filter',
-		lbl_force: 'Allow forced flash / downgrade (manual upgrades only; automatic tasks never force)',
-		lbl_search: 'Fuzzy search candidates (multiple keywords separated by spaces)',
-		search_placeholder: 'e.g. sysupgrade 20261217',
-		actions_hint: 'This page only triggers fixed background tasks via rpcd methods; it never runs arbitrary shell commands in the browser. Edit configuration in /etc/config/wrtupdate.',
-		remembered_prefix: 'Last selected/upgraded firmware:',
-		remembered_none: 'No firmware remembered yet; selecting or upgrading will record it automatically.',
-		history_prefix: 'History:',
-		candidates_count: 'Showing {0} / {1} candidates',
-		candidates_none: 'No candidate assets yet. Click "Check for Updates".',
-		candidates_nomatch: 'No candidate matches the current filter. Adjust keywords or clear the filter.',
-		candidates_nofilter: 'No candidates: {0}',
-		rejected_title: 'Rejected assets ({0})',
-		col_asset: 'Asset',
-		col_version: 'Version',
-		col_size: 'Size',
-		col_checksum: 'Checksum source / status',
-		col_action: 'Action',
-		selected_badge: '(selected)',
-		remembered_badge: 'last upgraded',
-		dev_identifier: 'Device ID',
-		dev_board_name: 'board_name',
-		dev_aliases: 'Device aliases',
-		dev_target: 'Target',
-		cur_version: 'Current version',
-		latest_version: 'Latest / candidate version',
-		status_label: 'Status',
-		last_check: 'Last check',
-		release_tag: 'Release tag',
-		release_published: 'Published at',
-		release_source: 'Release source',
-		release_source_web: 'web fallback',
-		notes: 'Release notes',
-		hint: 'Hint',
-		error_label: 'Error',
-		blocked_label: 'Blocked reason',
-		phase_idle: 'Idle',
-		phase_checking: 'Checking for updates',
-		phase_downloading: 'Downloading firmware',
-		phase_downloaded: 'Downloaded, waiting for verification',
-		phase_verifying: 'Verifying SHA-256',
-		phase_verified: 'Verified, waiting for precheck',
-		phase_precheck: 'Running sysupgrade -T precheck',
-		phase_prechecked: 'Precheck passed, waiting to flash',
-		phase_applying: 'Running sysupgrade, do not power off',
-		phase_applied: 'Flash triggered, system is rebooting',
-		phase_error: 'Task failed',
-		phase_cancelled: 'Task cancelled',
-		status_running: 'Task running: {0}',
-		status_error: 'Check/task error: {0}',
-		status_needs_selection: 'Multiple candidate firmwares found; choose one first',
-		status_blocked: 'Candidate blocked: {0}',
-		status_update_available: 'New version available: {0}',
-		status_incomparable: 'Candidate found, but versions are not reliably comparable (no auto flash; check force for manual upgrade)',
-		status_same: 'Already running the latest version (check force to reflash)',
-		status_older: 'Candidate is older than current version (downgrade refused unless forced)',
-		status_idle: 'Not checked yet',
-		progress_file: 'Firmware file',
-		progress_size: 'File size',
-		progress_received: 'Received / rate',
-		progress_verify: 'Verification',
-		progress_download_time: 'Downloaded at',
-		progress_verify_time: 'Verified at',
-		progress_target: 'Target asset',
-		progress_applied_time: 'Flash triggered at',
-		clock_eta: 'Download ETA {0}',
-		clock_elapsed: 'Elapsed {0}',
-		clock_reboot: 'Reboot should complete in {0}s',
-		clock_rebooting: 'Device is rebooting, refresh shortly',
-		clock_apply_wait: 'Writing firmware, do not power off',
-		verified_yes: 'Verified',
-		verified_no: 'Not verified',
-		checksum_source_manifest: 'manifest',
-		checksum_source_digest: 'GitHub digest',
-		checksum_source_file: 'checksum file: {0}',
-		checksum_none: 'no checksum',
-		preview_empty: 'Click "Test Detection / Preview" to identify device and candidate without downloading.',
-		preview_time: 'Preview time',
-		preview_device: 'Detected device',
-		preview_current: 'Current version',
-		preview_scheme: 'Scheme',
-		preview_version: 'Candidate version',
-		preview_asset: 'Candidate asset',
-		preview_multiple: 'multiple candidates, selection required',
-		preview_checksum: 'Checksum source',
-		preview_error: 'Error / hint',
-		log_empty: '(no log yet)',
-		config_value: 'Value',
-		config_help: 'Description',
-		configured: 'token_file configured',
-		not_configured: 'not configured',
-		auto_yes: 'yes',
-		auto_no: 'no',
-		confirm_upgrade: 'Start download, verification, precheck and flash? Never power off during flashing.',
-		confirm_force: 'Force flash even though the version may be older or incomparable? Never power off during flashing.',
-		notify_started: 'Background task started: {0}',
-		notify_failed: 'Operation failed: {0}',
-		notify_rpc_failed: 'RPC failed: {0}',
-		notify_selected: 'Candidate selected: {0}',
-		notify_select_failed: 'Selecting candidate failed: {0}',
-		notify_cancelled: 'Task cancelled',
-		notify_cancel_failed: 'Cancel failed: {0}',
-		notify_backup_ok: 'System backup downloaded: {0}',
-		notify_backup_failed: 'Backup download failed: {0}',
-		notify_status_failed: 'Failed to read wrtupdate status: {0}',
-		err_repo_not_configured: 'repo is not configured; set option repo in /etc/config/wrtupdate',
-		err_task_busy: 'Another background task is running; wait or cancel it',
-		err_checksum_missing: 'No verifiable SHA-256 found; publish sha256sums_pretty.txt or explicitly set require_checksum=0',
-		err_checksum_conflict: 'SHA-256 values from different sources conflict; upgrade refused',
-		err_no_matching_asset: 'No asset matches the current device; check device/asset_match/asset_regex',
-		err_device_mismatch: 'Asset does not match this device; refused',
-		err_manifest_device_mismatch: 'device in wrtupdate.json does not match this device',
-		err_manifest_asset_missing: 'Asset referenced by wrtupdate.json is absent from the release',
-		err_manifest_missing: 'No usable wrtupdate.json manifest found',
-		err_multiple_candidates: 'Multiple candidate firmwares found; select one first',
-		err_version_incomparable: 'Versions are not reliably comparable; automatic flashing disabled',
-		err_downgrade_refused: 'Automatic downgrade refused',
-		err_already_current: 'Already on the latest version',
-		err_asset_regex_required: 'scheme regex requires asset_regex',
-		err_invalid_asset_regex: 'asset_regex is not a valid regex',
-		err_unsupported_scheme: 'Unsupported scheme value',
-		cfg_scheme: 'Asset selection scheme: auto | filename | manifest | regex',
-		cfg_repo: 'GitHub repository in owner/repo form',
-		cfg_device: 'Manual device identifier override; empty means auto-detect from board_name / board.json',
-		cfg_config_name: 'Build config name hint, e.g. PT1500-H01',
-		cfg_asset_match: 'Extra asset substring or regex requirement',
-		cfg_asset_regex: 'Custom asset regex; required for scheme regex',
-		cfg_manifest_name: 'Optional manifest asset name inside the release, default wrtupdate.json',
-		cfg_version_regex: 'Regex to extract version from asset name or release tag (capture group preferred)',
-		cfg_checksum_files: 'Space-separated checksum file names; also tries <asset>.sha256',
-		cfg_require_checksum: '1 refuses upgrade without a checksum; 0 allows sysupgrade -T only',
-		cfg_include_prerelease: 'Include prerelease releases when checking updates',
-		cfg_auto_check: 'procd daily automatic check with jitter; updates status only, never flashes silently',
-		cfg_auto_download: 'Automatically download and verify after finding an upgrade candidate',
-		cfg_auto_apply: 'Must be explicitly set to 1 to auto flash; still runs device match, SHA-256 and sysupgrade -T',
-		cfg_keep_config: '1 keeps configuration; 0 passes -n when the firmware sysupgrade supports it',
-		cfg_allow_downgrade: '1 allows manual downgrade; automatic tasks never downgrade',
-		cfg_mirror: 'Download mirror prefix or template ({url} / {asset})',
-		cfg_proxy: 'curl HTTP proxy URL',
-		cfg_api_url: 'GitHub Enterprise API base (may contain {repo} template)',
-		cfg_web_url: 'Optional web fallback base override',
-		cfg_token_file: 'Read-only GitHub token file path; API requests only, never logged'
-	}
-};
+	{
+		key: 'mirror_preset', type: 'select', label: 'Built-in Mirror',
+		desc: 'Built-in mirror tried first; falls back to GitHub direct if it fails',
+		dynamic: 'mirror_presets'
+	},
+	{ key: 'mirror', label: 'Custom Mirror', desc: 'Custom mirror prefix or template ({url} / {asset}); used by Custom mode or as Auto fallback', full: true },
+	{ key: 'proxy', label: 'HTTP Proxy', desc: 'curl proxy URL, e.g. http://127.0.0.1:7890' },
+	{ key: 'api_url', label: 'API URL', desc: 'GitHub Enterprise API base (may contain {repo})' },
+	{ key: 'web_url', label: 'Web URL', desc: 'Optional web fallback base override' },
+	{ key: 'token_file', label: 'Token File', desc: 'Read-only GitHub token file path; never logged', full: true }
+];
 
-function tr(lang, key) {
-	var table = STRINGS[lang] || STRINGS.zh;
-	var s = table[key];
-	if (s == null)
-		s = STRINGS.en[key];
-	if (s == null)
-		s = key;
-	for (var i = 2; i < arguments.length; i++) {
-		var val = arguments[i];
-		s = s.replace('{' + (i - 2) + '}', (val == null) ? '' : String(val));
+var CHECK_FIELDS = [
+	{ key: 'keep_config', type: 'checkbox', label: 'Keep configuration', desc: 'Preserve configuration during sysupgrade' },
+	{ key: 'require_checksum', type: 'checkbox', label: 'Require SHA-256 checksum', desc: 'Refuse upgrade when no checksum source exists' },
+	{ key: 'allow_downgrade', type: 'checkbox', label: 'Allow manual downgrade', desc: 'Allow manual upgrade to an older version' },
+	{ key: 'include_prerelease', type: 'checkbox', label: 'Include pre-releases', desc: 'Include prerelease releases when checking updates' },
+	{ key: 'auto_check', type: 'checkbox', label: 'Daily automatic check', desc: 'procd daily check with jitter; never flashes silently' },
+	{ key: 'auto_download', type: 'checkbox', label: 'Auto download after check', desc: 'Download and verify after finding a candidate' },
+	{ key: 'auto_apply', type: 'checkbox', label: 'Auto flash after checks', desc: 'Explicit opt-in; still runs device match, SHA-256 and sysupgrade -T' }
+];
+
+var CSS = [
+	'.wu-page{--wu-accent:var(--mf-accent,var(--primary-color-high,#2563eb));--wu-border:var(--mf-border,var(--border-color-low,rgba(127,127,127,.16)));--wu-panel:var(--mf-card,var(--background-color-high,#ffffff));--wu-surface:var(--mf-card-subtle,var(--background-color-medium,#f1f3f5));--wu-text:var(--mf-ink,var(--text-color-high,#111827));--wu-muted:var(--mf-muted,var(--text-color-medium,#6b7280));--wu-info-bg:var(--mf-info-bg,var(--background-color-medium,#e6f6fa));--wu-info-fg:var(--mf-info-fg,var(--primary-color-high,#117a8c));--wu-ok-bg:var(--mf-ok-bg,var(--background-color-medium,#e7f8ee));--wu-ok-fg:var(--mf-ok-fg,var(--success-color-high,#1d8f4c));--wu-warn-bg:var(--mf-warn-bg,var(--background-color-medium,#fff5d6));--wu-warn-fg:var(--mf-warn-fg,#9a6700);--wu-danger-bg:var(--mf-danger-bg,var(--background-color-medium,#ffebec));--wu-danger-fg:var(--mf-danger-fg,var(--error-color-high,#dc2626));--wu-muted-bg:var(--mf-muted-bg,var(--background-color-medium,#eef0f3));--wu-shadow:var(--mf-shadow,0 4px 16px rgba(15,23,42,.04));color:var(--wu-text);}',
+	'.wu-tabs{display:inline-flex;flex-wrap:wrap;gap:3px;padding:4px;margin:0 0 16px 0;border-radius:12px;background:var(--wu-surface);border:1px solid var(--wu-border);}',
+	'.wu-tab{border:0;background:transparent;color:var(--wu-muted);font-size:13px;font-weight:500;padding:7px 16px;border-radius:9px;cursor:pointer;line-height:1.4;transition:background .15s,color .15s;}',
+	'.wu-tab:hover{color:var(--wu-text);}',
+	'.wu-tab.active{background:var(--wu-text);color:var(--wu-panel);box-shadow:0 1px 2px rgba(0,0,0,.12);}',
+	'.wu-tabpanel{display:none;}',
+	'.wu-tabpanel.active{display:block;}',
+	'.wu-header{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin:0 0 14px 0;}',
+	'.wu-header h2{margin:0 0 5px 0;font-size:24px;line-height:1.2;font-weight:700;letter-spacing:.1px;color:var(--wu-text);}',
+	'.wu-sub{font-size:12.5px;color:var(--wu-muted);line-height:1.5;max-width:760px;}',
+	'.wu-version{font-size:11px;color:var(--wu-accent);background:var(--wu-panel);border:1px solid var(--wu-border);border-radius:999px;padding:3px 10px;white-space:nowrap;margin-top:3px;}',
+	'.wu-panel{background:transparent;border:0;border-radius:0;padding:0;box-shadow:none;}',
+	'.wu-top{display:grid;grid-template-columns:minmax(0,1.22fr) minmax(0,.78fr);gap:14px;align-items:stretch;}',
+	'.wu-settings{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,.75fr);gap:14px;align-items:start;}',
+	'.wu-card{background:var(--wu-panel);border:1px solid var(--wu-border);border-radius:12px;padding:14px;min-width:0;}',
+	'.wu-card + .wu-card{margin-top:14px;}',
+	'.wu-top .wu-card + .wu-card,.wu-settings .wu-card + .wu-card{margin-top:0;}',
+	'.wu-top + .wu-card{margin-top:14px;}',
+	'.wu-card-title{display:flex;align-items:center;gap:8px;margin:0 0 12px 0;font-size:13px;font-weight:600;color:var(--wu-text);}',
+	'.wu-badge{font-size:11px;font-weight:500;color:var(--wu-muted);background:var(--wu-panel);border:1px solid var(--wu-border);border-radius:7px;padding:2px 8px;margin-left:auto;white-space:nowrap;}',
+	'.wu-banner{display:flex;align-items:center;gap:8px;border-radius:10px;padding:11px 14px;font-size:13px;font-weight:500;margin-bottom:12px;border:1px solid var(--wu-border);word-break:break-word;}',
+	'.wu-banner.info{background:var(--wu-info-bg);color:var(--wu-info-fg);}',
+	'.wu-banner.success{background:var(--wu-ok-bg);color:var(--wu-ok-fg);}',
+	'.wu-banner.warning{background:var(--wu-warn-bg);color:var(--wu-warn-fg);}',
+	'.wu-banner.error{background:var(--wu-danger-bg);color:var(--wu-danger-fg);}',
+	'.wu-banner.muted{background:var(--wu-muted-bg);color:var(--wu-muted);}',
+	'.wu-banner .wu-dot{width:8px;height:8px;border-radius:50%;background:currentColor;flex:0 0 auto;opacity:.75;}',
+	'.wu-info-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px;}',
+	'.wu-info{border:1px solid var(--wu-border);border-radius:10px;padding:10px 12px;min-width:0;background:var(--wu-panel);}',
+	'.wu-info.full{grid-column:1/-1;}',
+	'.wu-info-label{font-size:11px;color:var(--wu-muted);margin-bottom:4px;}',
+	'.wu-info-value{font-size:12px;font-weight:600;line-height:1.45;word-break:break-word;overflow-wrap:anywhere;color:var(--wu-text);}',
+	'.wu-notes{margin-top:10px;border-radius:10px;border:1px solid var(--wu-border);background:var(--wu-panel);padding:10px 12px;}',
+	'.wu-notes-title{font-size:11px;color:var(--wu-muted);margin-bottom:4px;}',
+	'.wu-notes-body{font-size:12px;white-space:pre-wrap;word-break:break-word;max-height:110px;overflow:auto;color:var(--wu-text);}',
+	'.wu-progress{border-radius:10px;border:1px solid var(--wu-border);background:var(--wu-panel);padding:10px 12px;}',
+	'.wu-progress-head{display:flex;justify-content:space-between;gap:8px;font-size:12px;font-weight:500;margin-bottom:8px;color:var(--wu-text);}',
+	'.wu-bar{height:8px;border-radius:999px;background:var(--wu-muted-bg);overflow:hidden;}',
+	'.wu-bar>div{height:8px;border-radius:999px;background:var(--wu-accent);transition:width .3s ease;}',
+	'.wu-clock{font-size:12px;color:var(--wu-muted);margin-top:7px;min-height:16px;font-variant-numeric:tabular-nums;}',
+	'.wu-progress-meta{font-size:11.5px;color:var(--wu-muted);margin-top:4px;word-break:break-all;}',
+	'.wu-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:12px;}',
+	'.wu-actions .btn{width:100%;}',
+	'.wu-btn-sm{min-height:26px;padding:3px 10px;font-size:12px;line-height:1.4;}',
+	'.wu-force{display:flex;align-items:center;gap:6px;margin-top:12px;padding-top:10px;border-top:1px solid var(--wu-border);font-size:12px;color:var(--wu-muted);}',
+	'.wu-form-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;}',
+	'.wu-field{min-width:0;}',
+	'.wu-field.full{grid-column:1/-1;}',
+	'.wu-field label{display:block;font-size:12px;font-weight:500;margin-bottom:4px;color:var(--wu-text);}',
+	'.wu-input,.wu-select{width:100%;box-sizing:border-box;padding:8px 10px;border:1px solid var(--wu-border);border-radius:8px;background:var(--wu-panel);color:var(--wu-text);font-size:12.5px;outline:none;transition:border-color .15s,box-shadow .15s;}',
+	'.wu-select option{background:var(--wu-panel);color:var(--wu-text);}',
+	'.wu-input::placeholder{color:var(--wu-muted);opacity:.75;}',
+	'.wu-input:focus,.wu-select:focus{border-color:var(--wu-accent);box-shadow:0 0 0 2px var(--wu-muted-bg);}',
+	'.wu-help{font-size:11px;color:var(--wu-muted);margin-top:3px;line-height:1.35;}',
+	'.wu-checks{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px 10px;margin-top:10px;}',
+	'.wu-settings .wu-checks{grid-template-columns:minmax(0,1fr);}',
+	'.wu-check{display:flex;align-items:flex-start;gap:7px;font-size:12px;color:var(--wu-text);min-width:0;line-height:1.4;}',
+	'.wu-check input,.wu-check-opt input,.wu-force input{accent-color:var(--wu-accent);margin-top:1px;}',
+	'.wu-details{margin-top:12px;border-top:1px dashed var(--wu-border);padding-top:10px;}',
+	'.wu-details summary{cursor:pointer;font-size:12px;font-weight:500;color:var(--wu-accent);outline:none;}',
+	'.wu-details .wu-form-grid{margin-top:10px;}',
+	'.wu-config-actions{display:flex;gap:8px;margin-top:14px;flex-wrap:wrap;}',
+	'.wu-config-actions .btn{flex:1 1 auto;}',
+	'.wu-search-row{display:flex;gap:8px;align-items:center;margin-bottom:8px;}',
+	'.wu-search-row .wu-input{flex:1 1 auto;min-width:160px;}',
+	'.wu-chips{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:6px 0;font-size:11px;}',
+	'.wu-chip{font-size:11px;padding:3px 9px;border-radius:999px;border:1px solid var(--wu-border);background:var(--wu-panel);color:var(--wu-text);cursor:pointer;max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}',
+	'.wu-chip:hover{border-color:var(--wu-accent);}',
+	'.wu-table{width:100%;border-collapse:collapse;font-size:12px;}',
+	'.wu-table th{text-align:left;font-weight:500;color:var(--wu-muted);font-size:11px;padding:6px 8px;border-bottom:1px solid var(--wu-border);white-space:nowrap;}',
+	'.wu-table td{padding:8px;border-bottom:1px solid var(--wu-border);vertical-align:top;word-break:break-all;color:var(--wu-text);}',
+	'.wu-table tr:last-child td{border-bottom:none;}',
+	'.wu-table tr.selected{background:var(--wu-muted-bg);}',
+	'.wu-tag{display:inline-block;font-size:10.5px;padding:1px 6px;border-radius:999px;margin-left:5px;vertical-align:middle;}',
+	'.wu-tag.sel{background:var(--wu-info-bg);color:var(--wu-info-fg);}',
+	'.wu-tag.rem{background:var(--wu-ok-bg);color:var(--wu-ok-fg);}',
+	'.wu-filter-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:2px 0 8px 0;font-size:12px;color:var(--wu-muted);}',
+	'.wu-check-opt{display:inline-flex;align-items:center;gap:6px;cursor:pointer;color:var(--wu-text);}',
+	'.wu-filter-device{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px;color:var(--wu-muted);}',
+	'.wu-tag.other{background:var(--wu-muted-bg);color:var(--wu-muted);}',
+	'.wu-hint{margin:-6px 0 10px 2px;font-size:11px;line-height:1.4;color:var(--wu-warn-fg);}',
+	'.wu-muted{color:var(--wu-muted);font-size:12px;}',
+	'.wu-mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11.5px;word-break:break-all;}',
+	'.wu-log{margin:0;padding:14px 16px;border-radius:10px;background:#111827;color:#e5e7eb;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;line-height:1.65;max-height:460px;min-height:220px;overflow:auto;white-space:pre-wrap;word-break:break-all;}',
+	'.wu-empty{padding:18px 10px;text-align:center;color:var(--wu-muted);font-size:12px;border:1px dashed var(--wu-border);border-radius:8px;background:var(--wu-surface);}',
+	'.wu-preview-table{width:100%;border-collapse:collapse;font-size:12px;}',
+	'.wu-preview-table td{padding:7px 0;vertical-align:top;border-bottom:1px dashed var(--wu-border);word-break:break-all;color:var(--wu-text);}',
+	'.wu-preview-table tr:last-child td{border-bottom:none;}',
+	'.wu-preview-table td:first-child{width:38%;color:var(--wu-muted);padding-right:8px;}',
+	'@media(max-width:880px){.wu-top,.wu-settings{grid-template-columns:minmax(0,1fr);}}',
+	'@media(max-width:640px){.wu-form-grid,.wu-checks,.wu-info-grid{grid-template-columns:minmax(0,1fr);}.wu-field.full,.wu-info.full{grid-column:auto;}.wu-panel{padding:12px;}}',
+	'@media(max-width:440px){.wu-actions{grid-template-columns:minmax(0,1fr);}.wu-header{flex-direction:column;}}'
+].join('\n');
+
+function fmt(msg) {
+	var s = _(msg);
+	for (var i = 1; i < arguments.length; i++) {
+		var v = arguments[i];
+		s = s.replace('%s', (v == null) ? '' : String(v));
 	}
 	return s;
 }
@@ -424,23 +243,11 @@ function trimStr(s) {
 	return (s == null ? '' : String(s)).replace(/^\s+|\s+$/g, '');
 }
 
-function getLang() {
-	var saved = null;
-	try {
-		saved = window.localStorage.getItem('wrtupdate.lang');
-	} catch (e) {}
-	if (saved === 'zh' || saved === 'en')
-		return saved;
-	var nav = (typeof navigator !== 'undefined' && navigator.language) ? String(navigator.language).toLowerCase() : '';
-	if (nav && nav.indexOf('zh') !== 0)
-		return 'en';
-	return 'zh';
-}
-
-function setLang(lang) {
-	try {
-		window.localStorage.setItem('wrtupdate.lang', lang);
-	} catch (e) {}
+function toBool(v) {
+	if (v === true || v === 1)
+		return true;
+	var s = String(v == null ? '' : v).toLowerCase();
+	return s === '1' || s === 'true' || s === 'yes' || s === 'on';
 }
 
 function getHistory() {
@@ -471,6 +278,21 @@ function saveHistory(arr) {
 	} catch (e) {}
 }
 
+function getOnlyDevicePref() {
+	try {
+		var v = window.localStorage.getItem('wrtupdate.only_device');
+		if (v === '0' || v === '1')
+			return v;
+	} catch (e) {}
+	return null;
+}
+
+function saveOnlyDevicePref(val) {
+	try {
+		window.localStorage.setItem('wrtupdate.only_device', val ? '1' : '0');
+	} catch (e) {}
+}
+
 function fuzzyMatch(text, token) {
 	if (text.indexOf(token) >= 0)
 		return true;
@@ -487,8 +309,6 @@ function fuzzyMatch(text, token) {
 function tokenMatches(name, version, token) {
 	if (name.indexOf(token) >= 0 || version.indexOf(token) >= 0)
 		return true;
-	/* Numeric/version fragments must stay contiguous so a date like
-	 * 20261218 cannot match scattered digits across unrelated fields. */
 	if (/^[0-9._-]+$/.test(token))
 		return false;
 	return fuzzyMatch(name, token) || fuzzyMatch(version, token);
@@ -547,69 +367,37 @@ function clearNode(node) {
 		node.removeChild(node.firstChild);
 }
 
-function makeKvTable(rows) {
-	var tbl = E('table', { 'class': 'table' });
-	for (var i = 0; i < rows.length; i++) {
-		var label = rows[i][0];
-		var value = rows[i][1];
-		var cell;
-		if (value && typeof value === 'object' && value.nodeType)
-			cell = value;
-		else
-			cell = E('span', {}, [ (value == null || value === '') ? '-' : String(value) ]);
-		tbl.appendChild(E('tr', { 'class': 'tr' }, [
-			E('td', { 'class': 'td left', 'style': 'width:30%;vertical-align:top;' }, [ label ]),
-			E('td', { 'class': 'td left', 'style': 'vertical-align:top;' }, [ cell ])
-		]));
-	}
-	return tbl;
+function infoTile(label, value, full) {
+	var text = (value == null || value === '') ? '-' : String(value);
+	return E('div', { 'class': 'wu-info' + (full ? ' full' : '') }, [
+		E('div', { 'class': 'wu-info-label' }, [ label ]),
+		E('div', { 'class': 'wu-info-value' }, [ text ])
+	]);
 }
 
 return view.extend({
-	lang: 'zh',
 	status: {},
+	tab: 'status',
 	history: [],
 	search: '',
 	busy: false,
+	saving: false,
 	pendingAction: null,
 	etaBase: null,
 	forceFlag: false,
+	onlyDevice: true,
 	nodes: {},
 	buttons: {},
+	inputs: {},
 
 	load: function() {
-		return callStatus().catch(function(err) {
+		var pStatus = callStatus().catch(function(err) {
 			return { error: 'status_rpc_failed', detail: (err && err.message) ? err.message : String(err) };
 		});
-	},
-
-	t: function(key) {
-		var args = [ this.lang, key ];
-		for (var i = 1; i < arguments.length; i++)
-			args.push(arguments[i]);
-		return tr.apply(null, args);
-	},
-
-	label: function(tag, key, attrs, children) {
-		attrs = attrs || {};
-		attrs['data-i18n'] = key;
-		return E(tag, attrs, children || [ this.t(key) ]);
-	},
-
-	relabel: function(root) {
-		var self = this;
-		var nodes = root.querySelectorAll('[data-i18n]');
-		for (var i = 0; i < nodes.length; i++) {
-			var key = nodes[i].getAttribute('data-i18n');
-			if (key)
-				nodes[i].textContent = self.t(key);
-		}
-		var inputs = root.querySelectorAll('[data-i18n-placeholder]');
-		for (var j = 0; j < inputs.length; j++) {
-			var pkey = inputs[j].getAttribute('data-i18n-placeholder');
-			if (pkey)
-				inputs[j].setAttribute('placeholder', self.t(pkey));
-		}
+		var pUci = uci.load('wrtupdate').catch(function() {});
+		return Promise.all([ pStatus, pUci ]).then(function(res) {
+			return res[0];
+		});
 	},
 
 	notify: function(msg, type) {
@@ -619,7 +407,7 @@ return view.extend({
 
 	isLocked: function() {
 		var st = this.status || {};
-		if (st.running || this.busy)
+		if (st.running || this.busy || this.saving)
 			return true;
 		if (this.pendingAction && (Date.now() - this.pendingAction.at) < 20000)
 			return true;
@@ -667,11 +455,17 @@ return view.extend({
 		var self = this;
 		if (this.busy || this.isLocked())
 			return;
-		if (action === 'upgrade' && force && !window.confirm(this.t('confirm_force')))
-			return;
-		if (action === 'upgrade' && !force && !window.confirm(this.t('confirm_upgrade')))
+		if (action === 'upgrade' && force && !window.confirm(_('Force flash even though the version may be older or incomparable? Never power off during flashing.')))
 			return;
 		var st = this.status || {};
+		if (action === 'upgrade' && !force) {
+			var curSel = st.selected || null;
+			var upMsg = (curSel && curSel.device_match === false) ?
+				_('Selected firmware does not match the detected device. Continue with download, precheck and flash? Never power off during flashing.') :
+				_('Start download, verification, precheck and flash? Never power off during flashing.');
+			if (!window.confirm(upMsg))
+				return;
+		}
 		this.pendingAction = {
 			action: action,
 			at: Date.now(),
@@ -688,16 +482,16 @@ return view.extend({
 			self.busy = false;
 			if (!res || res.result === false) {
 				self.pendingAction = null;
-				self.notify(self.t('notify_failed', (res && res.error) ? res.error : 'unknown'), 'danger');
+				self.notify(fmt('Operation failed: %s', (res && res.error) ? res.error : 'unknown'), 'danger');
 			} else {
-				self.notify(self.t('notify_started', action), 'info');
+				self.notify(fmt('Background task started: %s', action), 'info');
 			}
 			self.refreshButtons();
 			return self.pollStatus();
 		}).catch(function(err) {
 			self.busy = false;
 			self.pendingAction = null;
-			self.notify(self.t('notify_rpc_failed', (err && err.message) ? err.message : err), 'danger');
+			self.notify(fmt('RPC failed: %s', (err && err.message) ? err.message : err), 'danger');
 			self.refreshButtons();
 		});
 	},
@@ -706,21 +500,32 @@ return view.extend({
 		var self = this;
 		if (this.busy || this.isLocked())
 			return;
+		var st = this.status || {};
+		var cands = Array.isArray(st.candidates) ? st.candidates : [];
+		var target = null;
+		for (var ci = 0; ci < cands.length; ci++)
+			if (cands[ci].name === asset) {
+				target = cands[ci];
+				break;
+			}
+		if (target && target.device_match === false &&
+		    !window.confirm(_('This firmware does not match the currently detected device. Select it anyway? sysupgrade -T precheck is still required before flashing.')))
+			return;
 		this.busy = true;
 		this.refreshButtons();
 		callSelect(asset).then(function(res) {
 			self.busy = false;
 			if (!res || res.result === false) {
-				self.notify(self.t('notify_select_failed', (res && res.error) ? res.error : 'unknown'), 'danger');
+				self.notify(fmt('Selecting candidate failed: %s', (res && res.error) ? res.error : 'unknown'), 'danger');
 			} else {
 				self.rememberAsset(asset);
-				self.notify(self.t('notify_selected', asset), 'info');
+				self.notify(fmt('Candidate selected: %s', asset), 'info');
 			}
 			self.refreshButtons();
 			return self.pollStatus();
 		}).catch(function(err) {
 			self.busy = false;
-			self.notify(self.t('notify_rpc_failed', (err && err.message) ? err.message : err), 'danger');
+			self.notify(fmt('RPC failed: %s', (err && err.message) ? err.message : err), 'danger');
 			self.refreshButtons();
 		});
 	},
@@ -734,14 +539,14 @@ return view.extend({
 		callCancel().then(function(res) {
 			self.busy = false;
 			if (res && res.result === false)
-				self.notify(self.t('notify_cancel_failed', res.error || 'unknown'), 'danger');
+				self.notify(fmt('Cancel failed: %s', res.error || 'unknown'), 'danger');
 			else
-				self.notify(self.t('notify_cancelled'), 'info');
+				self.notify(_('Task cancelled'), 'info');
 			self.refreshButtons();
 			return self.pollStatus();
 		}).catch(function(err) {
 			self.busy = false;
-			self.notify(self.t('notify_rpc_failed', (err && err.message) ? err.message : err), 'danger');
+			self.notify(fmt('RPC failed: %s', (err && err.message) ? err.message : err), 'danger');
 			self.refreshButtons();
 		});
 	},
@@ -755,7 +560,7 @@ return view.extend({
 		callBackup().then(function(res) {
 			self.busy = false;
 			if (!res || !res.ok || !res.base64) {
-				self.notify(self.t('notify_backup_failed', (res && res.error) ? res.error : 'unknown'), 'danger');
+				self.notify(fmt('Backup download failed: %s', (res && res.error) ? res.error : 'unknown'), 'danger');
 				self.refreshButtons();
 				return;
 			}
@@ -773,14 +578,14 @@ return view.extend({
 				a.click();
 				document.body.removeChild(a);
 				window.setTimeout(function() { window.URL.revokeObjectURL(url); }, 3000);
-				self.notify(self.t('notify_backup_ok', a.download), 'info');
+				self.notify(fmt('System backup downloaded: %s', a.download), 'info');
 			} catch (e) {
-				self.notify(self.t('notify_backup_failed', (e && e.message) ? e.message : e), 'danger');
+				self.notify(fmt('Backup download failed: %s', (e && e.message) ? e.message : e), 'danger');
 			}
 			self.refreshButtons();
 		}).catch(function(err) {
 			self.busy = false;
-			self.notify(self.t('notify_rpc_failed', (err && err.message) ? err.message : err), 'danger');
+			self.notify(fmt('RPC failed: %s', (err && err.message) ? err.message : err), 'danger');
 			self.refreshButtons();
 		});
 	},
@@ -788,52 +593,192 @@ return view.extend({
 	errorText: function(code) {
 		if (!code)
 			return '';
-		var key = ERR_KEYS[code];
-		return key ? (this.t(key) + ' [' + code + ']') : String(code);
+		var msg = ERROR_MSG[code];
+		return msg ? (_(msg) + ' [' + code + ']') : String(code);
 	},
 
 	phaseText: function(phase) {
-		return this.t('phase_' + (phase || 'idle'));
+		return _(PHASE_MSG[phase || 'idle'] || PHASE_MSG.idle);
 	},
 
 	checksumText: function(c) {
 		var cs = (c && c.checksum_source) ? c.checksum_source : 'none';
 		if (cs === 'none')
-			return this.t('checksum_none');
+			return _('No checksum');
 		if (cs === 'manifest')
-			return this.t('checksum_source_manifest');
+			return _('Manifest');
 		if (cs === 'github_digest')
-			return this.t('checksum_source_digest');
+			return _('GitHub digest');
 		if (cs.indexOf('checksum_file:') === 0)
-			return this.t('checksum_source_file', cs.substring('checksum_file:'.length));
+			return fmt('Checksum file: %s', cs.substring('checksum_file:'.length));
 		return cs;
-	},
-
-	statusText: function(st) {
-		var rel = st.release || {};
-		if (st.running)
-			return this.t('status_running', this.phaseText(st.phase || st.task));
-		if (st.error)
-			return this.t('status_error', this.errorText(st.error));
-		if (st.needs_selection)
-			return this.t('status_needs_selection');
-		if (st.blocked_reason)
-			return this.t('status_blocked', this.errorText(st.blocked_reason));
-		if (st.update_available === true)
-			return this.t('status_update_available', st.latest_version || rel.tag || '');
-		if (st.version_reason === 'incomparable' && st.selected)
-			return this.t('status_incomparable');
-		if (st.selected && st.version_reason === 'same')
-			return this.t('status_same');
-		if (st.selected && st.version_reason === 'older')
-			return this.t('status_older');
-		return this.t('status_idle');
 	},
 
 	needsForce: function(st) {
 		if (!st.selected)
 			return false;
 		return st.version_reason === 'incomparable' || st.version_reason === 'older' || st.version_reason === 'same';
+	},
+
+	cfgValue: function(key) {
+		var v = null;
+		try {
+			v = uci.get('wrtupdate', 'main', key);
+		} catch (e) {}
+		if (v == null && this.status && this.status.config)
+			v = this.status.config[key];
+		return v;
+	},
+
+	formSnapshot: function() {
+		var all = CONFIG_FIELDS.concat(ADVANCED_FIELDS, CHECK_FIELDS);
+		var snap = {};
+		for (var i = 0; i < all.length; i++) {
+			var f = all[i];
+			var el = this.inputs[f.key];
+			if (!el)
+				continue;
+			snap[f.key] = (f.type === 'checkbox') ? (el.checked ? '1' : '0') : trimStr(el.value);
+		}
+		return snap;
+	},
+
+	sameSnapshot: function(a, b) {
+		for (var k in a)
+			if (a[k] !== b[k])
+				return false;
+		return true;
+	},
+
+	fillConfigForm: function() {
+		for (var i = 0; i < CONFIG_FIELDS.length; i++)
+			this.fillField(CONFIG_FIELDS[i]);
+		for (var j = 0; j < ADVANCED_FIELDS.length; j++)
+			this.fillField(ADVANCED_FIELDS[j]);
+		for (var k = 0; k < CHECK_FIELDS.length; k++)
+			this.fillField(CHECK_FIELDS[k]);
+		this.updateMirrorVisibility();
+		this.formOriginal = this.formSnapshot();
+	},
+
+	mirrorPresets: function() {
+		var st = this.status || {};
+		if (st.config && Array.isArray(st.config.mirror_presets))
+			return st.config.mirror_presets;
+		if (Array.isArray(st.mirror_presets))
+			return st.mirror_presets;
+		return [];
+	},
+
+	mirrorSourceText: function(source) {
+		var s = source ? String(source) : '';
+		if (!s || s === 'direct')
+			return _('GitHub direct');
+		if (s === 'custom')
+			return _('Custom mirror');
+		if (s.indexOf('preset:') === 0) {
+			var id = s.substring(7);
+			var list = this.mirrorPresets();
+			for (var i = 0; i < list.length; i++)
+				if (String(list[i].id) === id)
+					return String(list[i].label || id);
+			return id;
+		}
+		return s;
+	},
+
+	updateMirrorVisibility: function() {
+		var mode = this.inputs.mirror_mode ? String(this.inputs.mirror_mode.value || '') : '';
+		if (!mode)
+			mode = 'direct';
+		var set = function(wrap, visible) {
+			if (wrap && wrap.style)
+				wrap.style.display = visible ? '' : 'none';
+		};
+		if (!this.fieldWraps)
+			return;
+		set(this.fieldWraps.mirror_preset, mode === 'preset');
+		set(this.fieldWraps.mirror, mode === 'custom' || mode === 'auto');
+	},
+
+	fillField: function(f) {
+		var el = this.inputs[f.key];
+		if (!el)
+			return;
+		var v = this.cfgValue(f.key);
+		if (f.type === 'checkbox')
+			el.checked = toBool(v);
+		else if (f.type === 'select') {
+			var fallback = (f.key === 'scheme') ? 'auto' : (f.key === 'mirror_mode' ? 'direct' : '');
+			el.value = (v == null || v === '') ? fallback : String(v);
+		} else
+			el.value = (v == null) ? '' : String(v);
+	},
+
+	saveConfig: function() {
+		var self = this;
+		if (this.busy || this.saving)
+			return;
+		if (this.formOriginal && this.sameSnapshot(this.formOriginal, this.formSnapshot())) {
+			this.notify(_('No changes to save'), 'info');
+			return;
+		}
+		this.busy = true;
+		this.saving = true;
+		this.refreshButtons();
+		var all = CONFIG_FIELDS.concat(ADVANCED_FIELDS, CHECK_FIELDS);
+		uci.load('wrtupdate').catch(function() {}).then(function() {
+			if (uci.get('wrtupdate', 'main') == null)
+				uci.add('wrtupdate', 'wrtupdate', 'main');
+			for (var i = 0; i < all.length; i++) {
+				var f = all[i];
+				var el = self.inputs[f.key];
+				if (!el)
+					continue;
+				var val;
+				if (f.type === 'checkbox')
+					val = el.checked ? '1' : '0';
+				else
+					val = trimStr(el.value);
+				uci.set('wrtupdate', 'main', f.key, val);
+			}
+			return uci.save();
+		}).then(function() {
+			return uci.apply();
+		}).then(function() {
+			if (ui && ui.changes && typeof ui.changes.setIndicator === 'function')
+				ui.changes.setIndicator(0);
+			self.busy = false;
+			self.saving = false;
+			self.formOriginal = self.formSnapshot();
+			self.notify(_('Configuration saved'), 'info');
+			self.refreshButtons();
+			return self.pollStatus();
+		}).catch(function(err) {
+			self.busy = false;
+			self.saving = false;
+			self.notify(fmt('Failed to save configuration: %s', (err && err.message) ? err.message : err), 'danger');
+			self.refreshButtons();
+		});
+	},
+
+	reloadConfigForm: function() {
+		var self = this;
+		if (this.busy || this.saving)
+			return;
+		this.saving = true;
+		this.refreshButtons();
+		uci.unload('wrtupdate');
+		uci.load('wrtupdate').then(function() {
+			self.fillConfigForm();
+			self.saving = false;
+			self.notify(_('Configuration reloaded'), 'info');
+			self.refreshButtons();
+		}).catch(function(err) {
+			self.saving = false;
+			self.notify(fmt('Failed to reload configuration: %s', (err && err.message) ? err.message : err), 'danger');
+			self.refreshButtons();
+		});
 	},
 
 	refreshButtons: function() {
@@ -851,58 +796,142 @@ return view.extend({
 		var needForce = this.needsForce(st);
 		b.upgrade.disabled = locked || !selected || !!st.needs_selection || !!st.blocked_reason || (needForce && !this.forceFlag);
 		b.cancel.disabled = !st.running;
+		if (b.saveConfig)
+			b.saveConfig.disabled = locked;
+		if (b.reloadConfig)
+			b.reloadConfig.disabled = locked;
 		if (this.forceCb)
 			this.forceCb.disabled = locked;
 	},
 
+	mkBtn: function(label, variant, handler) {
+		var cls;
+		if (variant === 'primary')
+			cls = 'btn cbi-button cbi-button-action important';
+		else if (variant === 'danger')
+			cls = 'btn cbi-button cbi-button-negative';
+		else if (variant === 'small')
+			cls = 'btn cbi-button cbi-button-neutral wu-btn-sm';
+		else
+			cls = 'btn cbi-button cbi-button-neutral';
+		return E('button', {
+			'class': cls,
+			'type': 'button',
+			'click': handler
+		}, [ label ]);
+	},
+
+	switchTab: function(key) {
+		if (!this.tabPanels || !this.tabPanels[key])
+			return;
+		this.tab = key;
+		for (var k in this.tabPanels) {
+			var active = (k === key);
+			this.tabPanels[k].style.display = active ? 'block' : 'none';
+			this.tabPanels[k].setAttribute('class', 'wu-tabpanel' + (active ? ' active' : ''));
+			if (this.tabButtons && this.tabButtons[k])
+				this.tabButtons[k].setAttribute('class', 'wu-tab' + (active ? ' active' : ''));
+		}
+	},
+
+	defaultOnlyDevice: function() {
+		var st = this.status || {};
+		var dev = st.device || {};
+		var canFilter = !!(dev.identifiers && dev.identifiers.length);
+		if (!canFilter)
+			return false;
+		var pref = getOnlyDevicePref();
+		if (pref !== null)
+			return pref === '1';
+		var sel = st.selected || null;
+		if (sel && sel.device_match === false)
+			return false;
+		var cands = Array.isArray(st.candidates) ? st.candidates : [];
+		for (var i = 0; i < cands.length; i++)
+			if (cands[i].device_match === true)
+				return true;
+		return false;
+	},
+
+	makeField: function(f) {
+		var self = this;
+		var input;
+		if (f.type === 'checkbox') {
+			input = E('input', { 'type': 'checkbox' });
+			self.inputs[f.key] = input;
+			return E('label', { 'class': 'wu-check', 'title': f.desc ? _(f.desc) : null }, [
+				input,
+				E('span', {}, [ _(f.label) ])
+			]);
+		}
+		if (f.type === 'select') {
+			var opts = f.options || [];
+			if (f.dynamic === 'mirror_presets') {
+				var presets = self.mirrorPresets();
+				opts = [ { value: '', label: '-' } ].concat(presets.map(function(p) {
+					return { value: p.id, label: p.label || p.id };
+				}));
+			}
+			input = E('select', { 'class': 'wu-select' }, opts.map(function(opt) {
+				return E('option', { 'value': opt.value }, [ _(opt.label) ]);
+			}));
+			if (f.key === 'mirror_mode') {
+				input.addEventListener('change', function() {
+					if (String(input.value) === 'preset' && self.inputs.mirror_preset && !self.inputs.mirror_preset.value) {
+						var plist = self.mirrorPresets();
+						if (plist.length)
+							self.inputs.mirror_preset.value = plist[0].id;
+					}
+					self.updateMirrorVisibility();
+				});
+			}
+		} else {
+			input = E('input', {
+				'type': 'text',
+				'class': 'wu-input',
+				'placeholder': f.placeholder ? _(f.placeholder) : ''
+			});
+		}
+		self.inputs[f.key] = input;
+		var wrap = E('div', { 'class': 'wu-field' + (f.full ? ' full' : '') }, [
+			E('label', {}, [ _(f.label) ]),
+			input,
+			f.desc ? E('div', { 'class': 'wu-help' }, [ _(f.desc) ]) : ''
+		]);
+		if (self.fieldWraps)
+			self.fieldWraps[f.key] = wrap;
+		return wrap;
+	},
+
 	buildStatic: function() {
 		var self = this;
-		var css = [
-			'.wrtupdate-grid{display:grid;grid-template-columns:repeat(10,minmax(0,1fr));gap:12px;align-items:start;}',
-			'.wrtupdate-col-10{grid-column:span 10;}',
-			'.wrtupdate-col-7{grid-column:span 7;}',
-			'.wrtupdate-col-5{grid-column:span 5;}',
-			'.wrtupdate-col-3{grid-column:span 3;}',
-			'.wrtupdate-card{border:1px solid rgba(127,127,127,0.28);border-radius:6px;padding:12px;min-width:0;background:var(--background-color-high,rgba(127,127,127,0.04));}',
-			'.wrtupdate-card h3{margin-top:0;}',
-			'.wrtupdate-card .table{width:100%;}',
-			'.wrtupdate-toolbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;}',
-			'.wrtupdate-asset{word-break:break-all;}',
-			'.wrtupdate-bar{height:10px;background:rgba(127,127,127,0.25);border-radius:3px;overflow:hidden;margin:6px 0;}',
-			'.wrtupdate-bar>div{height:10px;transition:width .3s ease;}',
-			'.wrtupdate-clock{font-variant-numeric:tabular-nums;margin:6px 0 8px 0;}',
-			'.wrtupdate-chips{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0;}',
-			'.wrtupdate-chip{font-size:12px;}',
-			'@media (max-width:900px){.wrtupdate-grid{grid-template-columns:repeat(2,minmax(0,1fr));}',
-			'.wrtupdate-col-10,.wrtupdate-col-7,.wrtupdate-col-5,.wrtupdate-col-3{grid-column:span 2;}}',
-			'@media (max-width:560px){.wrtupdate-grid{grid-template-columns:minmax(0,1fr);}',
-			'.wrtupdate-col-10,.wrtupdate-col-7,.wrtupdate-col-5,.wrtupdate-col-3{grid-column:span 1;}}'
-		].join('\n');
+		this.inputs = {};
+		this.buttons = {};
+		this.nodes = {};
+		this.fieldWraps = {};
 
-		this.nodes.summary = E('div', {});		this.nodes.progress = E('div', {});
-		this.nodes.clock = E('div', { 'class': 'wrtupdate-clock' });
+		this.nodes.statusBanner = E('div', {});
+		this.nodes.statusInfo = E('div', { 'class': 'wu-info-grid' });
+		this.nodes.statusNotes = E('div', {});
+		this.nodes.phaseLabel = E('span', {}, [ _('Progress') ]);
+		this.nodes.phasePct = E('span', {}, [ '0%' ]);
+		this.nodes.barFill = E('div', { 'style': 'width:0%;' });
+		this.nodes.clock = E('div', { 'class': 'wu-clock' });
+		this.nodes.progressMeta = E('div', { 'class': 'wu-progress-meta' });
 		this.nodes.candidates = E('div', {});
+		this.nodes.candCount = E('span', { 'class': 'wu-badge' }, [ '-' ]);
 		this.nodes.preview = E('div', {});
-		this.nodes.config = E('div', {});
-		this.nodes.log = E('pre', {
-			'style': 'white-space:pre-wrap;max-height:360px;overflow:auto;margin:0;padding:10px;background:rgba(127,127,127,0.08);border:1px solid rgba(127,127,127,0.25);font-family:monospace;font-size:12px;'
-		});
+		this.nodes.log = E('pre', { 'class': 'wu-log' });
 
-		var mkBtn = function(key, cls, handler) {
-			return self.label('button', key, {
-				'class': 'btn cbi-button ' + cls,
-				'type': 'button',
-				'click': handler
-			});
-		};
-
-		this.buttons.check = mkBtn('btn_check', 'cbi-button-action', function() { self.doAction('check', false); });
-		this.buttons.preview = mkBtn('btn_preview', 'cbi-button-action', function() { self.doAction('preview', false); });
-		this.buttons.download = mkBtn('btn_download', 'cbi-button-action', function() { self.doAction('download', false); });
-		this.buttons.verify = mkBtn('btn_verify', 'cbi-button-action', function() { self.doAction('verify', false); });
-		this.buttons.upgrade = mkBtn('btn_upgrade', 'cbi-button-apply', function() { self.doAction('upgrade', self.forceFlag); });
-		this.buttons.cancel = mkBtn('btn_cancel', 'cbi-button-reset', function() { self.doCancel(); });
-		this.buttons.backup = mkBtn('btn_backup', 'cbi-button-action', function() { self.doBackup(); });
+		this.buttons.check = this.mkBtn(_('Check for Updates'), 'primary', function() { self.doAction('check', false); });
+		this.buttons.preview = this.mkBtn(_('Preview Detection'), 'soft', function() { self.doAction('preview', false); });
+		this.buttons.download = this.mkBtn(_('Download'), 'soft', function() { self.doAction('download', false); });
+		this.buttons.verify = this.mkBtn(_('Verify SHA-256'), 'soft', function() { self.doAction('verify', false); });
+		this.buttons.upgrade = this.mkBtn(_('Upgrade'), 'primary', function() { self.doAction('upgrade', self.forceFlag); });
+		this.buttons.cancel = this.mkBtn(_('Cancel Task'), 'danger', function() { self.doCancel(); });
+		this.buttons.backup = this.mkBtn(_('Download System Backup'), 'soft', function() { self.doBackup(); });
+		this.buttons.saveConfig = this.mkBtn(_('Save Configuration'), 'primary', function() { self.saveConfig(); });
+		this.buttons.reloadConfig = this.mkBtn(_('Reload'), 'soft', function() { self.reloadConfigForm(); });
 
 		this.forceCb = E('input', {
 			'type': 'checkbox',
@@ -912,34 +941,61 @@ return view.extend({
 			}
 		});
 
-		this.langSelect = E('select', {
-			'class': 'cbi-input-select',
-			'change': function(ev) {
-				self.lang = ev.target.value;
-				setLang(self.lang);
-				self.relabel(self.nodes.root);
-				self.refresh();
-			}
-		}, [
-			E('option', { 'value': 'zh' }, [ '中文' ]),
-			E('option', { 'value': 'en' }, [ 'English' ])
-		]);
-		this.langSelect.value = this.lang;
-
 		this.searchInput = E('input', {
 			'type': 'text',
-			'class': 'cbi-input-text',
-			'style': 'flex:1 1 260px;min-width:200px;',
-			'data-i18n-placeholder': 'search_placeholder',
-			'placeholder': this.t('search_placeholder'),
+			'class': 'wu-input',
+			'placeholder': _('Search assets (space separated keywords)'),
 			'input': function(ev) {
 				self.search = ev.target.value || '';
 				self.refreshCandidates();
 			}
 		});
 
-		var toolbar = E('div', { 'class': 'cbi-section' }, [
-			E('div', { 'class': 'wrtupdate-toolbar' }, [
+		this.onlyDeviceCb = E('input', {
+			'type': 'checkbox',
+			'change': function(ev) {
+				self.onlyDevice = !!(ev.target && ev.target.checked);
+				saveOnlyDevicePref(self.onlyDevice);
+				self.refreshCandidates();
+			}
+		});
+		this.nodes.onlyDeviceName = E('code', { 'class': 'wu-filter-device' }, [ '' ]);
+		var onlyDeviceWrap = E('label', { 'class': 'wu-check-opt' }, [
+			this.onlyDeviceCb,
+			E('span', {}, [ _('Only show current detected device') ]),
+			this.nodes.onlyDeviceName
+		]);
+
+		var formGrid = E('div', { 'class': 'wu-form-grid' }, CONFIG_FIELDS.map(function(f) {
+			return self.makeField(f);
+		}));
+		var advGrid = E('div', { 'class': 'wu-form-grid' }, ADVANCED_FIELDS.map(function(f) {
+			return self.makeField(f);
+		}));
+		var checks = E('div', { 'class': 'wu-checks' }, CHECK_FIELDS.map(function(f) {
+			return self.makeField(f);
+		}));
+
+		var statusCard = E('section', { 'class': 'wu-card' }, [
+			E('h3', { 'class': 'wu-card-title' }, [ _('System and Release Status') ]),
+			this.nodes.statusInfo,
+			this.nodes.statusNotes
+		]);
+
+		var actionsCard = E('section', { 'class': 'wu-card' }, [
+			E('h3', { 'class': 'wu-card-title' }, [ _('Upgrade Actions') ]),
+			E('div', { 'class': 'wu-progress' }, [
+				E('div', { 'class': 'wu-progress-head' }, [
+					this.nodes.phaseLabel,
+					this.nodes.phasePct
+				]),
+				E('div', { 'class': 'wu-bar' }, [
+					this.nodes.barFill
+				]),
+				this.nodes.clock,
+				this.nodes.progressMeta
+			]),
+			E('div', { 'class': 'wu-actions' }, [
 				this.buttons.check,
 				this.buttons.preview,
 				this.buttons.download,
@@ -948,100 +1004,142 @@ return view.extend({
 				this.buttons.cancel,
 				this.buttons.backup
 			]),
-			E('div', { 'style': 'margin-top:10px;' }, [
-				E('label', { 'style': 'display:inline-flex;align-items:center;gap:6px;' }, [
-					this.forceCb,
-					this.label('span', 'lbl_force')
-				])
-			]),
-			this.label('div', 'actions_hint', { 'class': 'cbi-section-descr' })
-		]);
-
-		var cards = E('div', { 'class': 'wrtupdate-grid' }, [
-			E('div', { 'class': 'wrtupdate-col-10', 'style': 'display:flex;flex-wrap:wrap;gap:12px;justify-content:space-between;align-items:flex-end;' }, [
-				E('div', { 'style': 'flex:1 1 320px;min-width:0;' }, [
-					this.label('h2', 'title', { 'style': 'margin:0 0 4px 0;' }),
-					this.label('div', 'subtitle', { 'class': 'cbi-section-descr' })
-				]),
-				E('div', { 'style': 'display:flex;align-items:center;gap:6px;' }, [
-					this.label('span', 'lang_label'),
-					this.langSelect
-				])
-			]),
-			E('div', { 'class': 'wrtupdate-card wrtupdate-col-5' }, [
-				this.label('h3', 'sec_status'),
-				this.nodes.summary
-			]),
-			E('div', { 'class': 'wrtupdate-card wrtupdate-col-5' }, [
-				this.label('h3', 'sec_progress'),
-				this.nodes.clock,
-				this.nodes.progress
-			]),
-			E('div', { 'class': 'wrtupdate-card wrtupdate-col-10' }, [
-				this.label('h3', 'sec_actions'),
-				toolbar
-			]),
-			E('div', { 'class': 'wrtupdate-card wrtupdate-col-7' }, [
-				this.label('h3', 'sec_candidates'),
-				E('div', { 'style': 'display:flex;flex-wrap:wrap;gap:6px;align-items:center;' }, [
-					this.label('label', 'lbl_search', { 'style': 'flex:0 0 100%;' }),
-					this.searchInput,
-					this.label('button', 'btn_clear', {
-						'class': 'btn cbi-button cbi-button-reset',
-						'type': 'button',
-						'click': function() {
-							self.searchInput.value = '';
-							self.search = '';
-							self.refreshCandidates();
-						}
-					})
-				]),
-				this.nodes.candidates
-			]),
-			E('div', { 'class': 'wrtupdate-card wrtupdate-col-3' }, [
-				this.label('h3', 'sec_preview'),
-				this.nodes.preview
-			]),
-			E('div', { 'class': 'wrtupdate-card wrtupdate-col-10' }, [
-				this.label('h3', 'sec_log'),
-				this.nodes.log
-			]),
-			E('div', { 'class': 'wrtupdate-card wrtupdate-col-10' }, [
-				this.label('h3', 'sec_config'),
-				this.nodes.config
+			E('label', { 'class': 'wu-force' }, [
+				this.forceCb,
+				E('span', {}, [ _('Allow forced flash or downgrade (manual upgrades only; automatic tasks never force)') ])
 			])
 		]);
 
-		this.nodes.root = E('div', { 'class': 'wrtupdate-root' }, [
-			E('style', {}, [ css ]),
-			cards
+		var configCard = E('section', { 'class': 'wu-card' }, [
+			E('h3', { 'class': 'wu-card-title' }, [ _('Basic Configuration') ]),
+			formGrid,
+			E('details', { 'class': 'wu-details' }, [
+				E('summary', {}, [ _('Network and Mirror (optional)') ]),
+				advGrid
+			])
+		]);
+
+		var optionsCard = E('section', { 'class': 'wu-card' }, [
+			E('h3', { 'class': 'wu-card-title' }, [ _('Upgrade Options') ]),
+			checks,
+			E('div', { 'class': 'wu-config-actions' }, [
+				this.buttons.saveConfig,
+				this.buttons.reloadConfig
+			])
+		]);
+
+		var candidatesCard = E('section', { 'class': 'wu-card' }, [
+			E('h3', { 'class': 'wu-card-title' }, [
+				_('Candidates'),
+				this.nodes.candCount
+			]),
+			E('div', { 'class': 'wu-search-row' }, [
+				this.searchInput,
+				this.mkBtn(_('Clear'), 'soft small', function() {
+					self.searchInput.value = '';
+					self.search = '';
+					self.refreshCandidates();
+				})
+			]),
+			E('div', { 'class': 'wu-filter-row' }, [ onlyDeviceWrap ]),
+			this.nodes.candidates
+		]);
+
+		var previewCard = E('section', { 'class': 'wu-card' }, [
+			E('h3', { 'class': 'wu-card-title' }, [ _('Detection Preview') ]),
+			this.nodes.preview
+		]);
+
+		var logCard = E('section', { 'class': 'wu-card' }, [
+			E('h3', { 'class': 'wu-card-title' }, [ _('Live Log') ]),
+			this.nodes.log
+		]);
+
+		var tabs = [
+			{ key: 'status', label: _('Firmware Status') },
+			{ key: 'settings', label: _('Firmware Settings') },
+			{ key: 'logs', label: _('Firmware Logs') }
+		];
+		this.tabButtons = {};
+		var tabBar = E('div', { 'class': 'wu-tabs', 'role': 'tablist' });
+		for (var ti = 0; ti < tabs.length; ti++) {
+			(function(t) {
+				var btn = E('button', {
+					'class': 'wu-tab' + (self.tab === t.key ? ' active' : ''),
+					'type': 'button',
+					'role': 'tab',
+					'click': function() { self.switchTab(t.key); }
+				}, [ t.label ]);
+				self.tabButtons[t.key] = btn;
+				tabBar.appendChild(btn);
+			})(tabs[ti]);
+		}
+
+		var statusPanel = E('div', {
+			'class': 'wu-tabpanel' + (this.tab === 'status' ? ' active' : ''),
+			'style': this.tab === 'status' ? 'display:block;' : 'display:none;'
+		}, [
+			this.nodes.statusBanner,
+			E('div', { 'class': 'wu-top' }, [ statusCard, actionsCard ]),
+			candidatesCard,
+			previewCard
+		]);
+		var settingsPanel = E('div', {
+			'class': 'wu-tabpanel' + (this.tab === 'settings' ? ' active' : ''),
+			'style': this.tab === 'settings' ? 'display:block;' : 'display:none;'
+		}, [
+			E('div', { 'class': 'wu-settings' }, [ configCard, optionsCard ])
+		]);
+		var logsPanel = E('div', {
+			'class': 'wu-tabpanel' + (this.tab === 'logs' ? ' active' : ''),
+			'style': this.tab === 'logs' ? 'display:block;' : 'display:none;'
+		}, [
+			logCard
+		]);
+		this.tabPanels = { status: statusPanel, settings: settingsPanel, logs: logsPanel };
+		this.switchTab(this.tab);
+
+		this.nodes.root = E('div', { 'class': 'wu-page' }, [
+			E('style', {}, [ CSS ]),
+			tabBar,
+			E('div', { 'class': 'wu-header' }, [
+				E('div', {}, [
+					E('h2', {}, [ _('Firmware Online Upgrade') ]),
+					E('div', { 'class': 'wu-sub' }, [ _('Generic OpenWrt / ImmortalWrt online upgrade with device detection, asset matching, SHA-256 verification and sysupgrade -T precheck.') ])
+				]),
+				E('span', { 'class': 'wu-version' }, [ 'wrtupdate' ])
+			]),
+			E('div', { 'class': 'wu-panel' }, [
+				statusPanel,
+				settingsPanel,
+				logsPanel
+			])
 		]);
 		return this.nodes.root;
 	},
 
 	render: function(data) {
 		var self = this;
-		this.lang = getLang();
 		this.history = getHistory();
 		this.status = (data && typeof data === 'object') ? data : {};
 		if (this.status && this.status.error === 'status_rpc_failed')
-			this.notify(this.t('notify_status_failed', this.status.detail || ''), 'danger');
+			this.notify(fmt('Failed to read wrtupdate status: %s', this.status.detail || ''), 'danger');
 		if (this.status && this.status.selected && this.status.selected.name)
 			this.rememberAsset(this.status.selected.name);
 		this.forceFlag = false;
+		this.onlyDevice = this.defaultOnlyDevice();
 		this.busy = false;
+		this.saving = false;
 		this.pendingAction = null;
-		this.nodes = {};
-		this.buttons = {};
 
 		this.buildStatic();
+		this.fillConfigForm();
 		this.refresh();
 
 		poll.add(function() {
 			self.tick();
 			return Promise.resolve();
 		}, 1);
-
 		poll.add(function() {
 			return self.pollStatus();
 		}, 2);
@@ -1066,21 +1164,21 @@ return view.extend({
 		if (st.phase === 'downloading' && st.download) {
 			if (this.etaBase && this.etaBase.seconds != null) {
 				var left = Math.max(0, this.etaBase.seconds - (now - this.etaBase.at) / 1000);
-				parts.push(this.t('clock_eta', fmtDuration(left)));
+				parts.push(fmt('Download ETA %s', fmtDuration(left)));
 			}
 		}
 		if (st.running && st.phase_started_at) {
 			var elapsed = Math.max(0, now / 1000 - Number(st.phase_started_at));
-			parts.push(this.t('clock_elapsed', fmtDuration(elapsed)));
+			parts.push(fmt('Elapsed %s', fmtDuration(elapsed)));
 		}
 		if (st.phase === 'applying')
-			parts.push(this.t('clock_apply_wait'));
+			parts.push(_('Writing firmware, do not power off'));
 		if (st.phase === 'applied' && st.applied_at) {
 			var rebootLeft = 60 - (now / 1000 - Number(st.applied_at));
 			if (rebootLeft > 0)
-				parts.push(this.t('clock_reboot', Math.ceil(rebootLeft)));
+				parts.push(fmt('Rebooting, about %s seconds left', Math.ceil(rebootLeft)));
 			else
-				parts.push(this.t('clock_rebooting'));
+				parts.push(_('Device is rebooting, refresh shortly'));
 		}
 		this.nodes.clock.textContent = parts.join(' · ');
 	},
@@ -1091,65 +1189,81 @@ return view.extend({
 		this.refreshCandidates();
 		this.refreshPreview();
 		this.refreshLog();
-		this.refreshConfig();
 		this.refreshButtons();
-		if (this.langSelect && this.langSelect.value !== this.lang)
-			this.langSelect.value = this.lang;
 		this.updateClock();
 	},
 
 	refreshSummary: function() {
 		var st = this.status || {};
 		var dev = st.device || {};
-		var tbl = makeKvTable([
-			[ this.t('dev_identifier'), dev.primary || dev.board_name || '-' ],
-			[ this.t('dev_board_name'), dev.board_name || '-' ],
-			[ this.t('dev_aliases'), Array.isArray(dev.identifiers) ? dev.identifiers.join(', ') : '-' ],
-			[ this.t('dev_target'), dev.target || '-' ],
-			[ this.t('cur_version'), (st.current_version || '-') + (st.current_version_source ? ' (' + st.current_version_source + ')' : '') ],
-			[ this.t('latest_version'), st.latest_version || (st.release && st.release.tag) || '-' ],
-			[ this.t('status_label'), this.statusText(st) ],
-			[ this.t('last_check'), st.last_check_text || fmtTime(st.last_check) ]
-		]);
-		if (st.release) {
-			tbl.appendChild(E('tr', { 'class': 'tr' }, [
-				E('td', { 'class': 'td left', 'style': 'width:30%;' }, [ this.t('release_tag') ]),
-				E('td', { 'class': 'td left' }, [ String(st.release.tag || '-') ])
-			]));
-			tbl.appendChild(E('tr', { 'class': 'tr' }, [
-				E('td', { 'class': 'td left' }, [ this.t('release_published') ]),
-				E('td', { 'class': 'td left' }, [ String(st.release.published_at || '-') ])
-			]));
-			tbl.appendChild(E('tr', { 'class': 'tr' }, [
-				E('td', { 'class': 'td left' }, [ this.t('release_source') ]),
-				E('td', { 'class': 'td left' }, [ st.release_source === 'web' ? this.t('release_source_web') : String(st.release_source || '-') ])
+		var rel = st.release || {};
+		var sel = st.selected || null;
+		var tone = 'muted';
+		var text = _('Not checked yet');
+		if (st.running) {
+			tone = 'info';
+			text = fmt('Task in progress: %s', this.phaseText(st.phase || st.task));
+		} else if (st.error) {
+			tone = 'error';
+			text = fmt('Check or task error: %s', this.errorText(st.error));
+		} else if (st.needs_selection) {
+			tone = 'warning';
+			text = _('Please select a firmware from the candidate list');
+		} else if (st.blocked_reason) {
+			tone = 'error';
+			text = fmt('Candidate blocked: %s', this.errorText(st.blocked_reason));
+		} else if (st.update_available === true) {
+			tone = 'success';
+			text = fmt('New version available: %s', st.latest_version || rel.tag || '');
+		} else if (sel && st.version_reason === 'incomparable') {
+			tone = 'warning';
+			text = _('Candidate found, but versions cannot be compared reliably (auto flash disabled)');
+		} else if (sel && st.version_reason === 'same') {
+			tone = 'muted';
+			text = _('Already running the latest version');
+		} else if (sel && st.version_reason === 'older') {
+			tone = 'warning';
+			text = _('Candidate version is older than the current version (downgrade refused unless forced)');
+		} else if (st.phase === 'applied') {
+			tone = 'success';
+			text = _('Flash triggered, system is rebooting');
+		}
+
+		clearNode(this.nodes.statusBanner);
+		this.nodes.statusBanner.appendChild(E('div', { 'class': 'wu-banner ' + tone }, [
+			E('span', { 'class': 'wu-dot' }),
+			E('span', {}, [ text ])
+		]));
+		if (st.hint && (st.error || st.blocked_reason)) {
+			this.nodes.statusBanner.appendChild(E('div', { 'class': 'wu-help', 'style': 'margin:-6px 0 10px 2px;' }, [ String(st.hint) ]));
+		}
+		if (st.needs_selection) {
+			var selHint = (st.version_reason === 'no_device_match_candidates') ?
+				_('No firmware matched the detected device; all candidates are shown for manual selection.') :
+				_('Please select a firmware from the candidate list');
+			this.nodes.statusBanner.appendChild(E('div', { 'class': 'wu-hint' }, [ selHint ]));
+		}
+		if (sel && sel.device_match === false) {
+			this.nodes.statusBanner.appendChild(E('div', { 'class': 'wu-hint' }, [
+				_('Selected firmware does not match the detected device; manual selection, sysupgrade -T precheck still required.')
 			]));
 		}
-		if (st.error && !st.running) {
-			tbl.appendChild(E('tr', { 'class': 'tr' }, [
-				E('td', { 'class': 'td left' }, [ this.t('error_label') ]),
-				E('td', { 'class': 'td left' }, [ this.errorText(st.error) ])
-			]));
-		}
-		if (st.hint && st.error && !st.running) {
-			tbl.appendChild(E('tr', { 'class': 'tr' }, [
-				E('td', { 'class': 'td left' }, [ this.t('hint') ]),
-				E('td', { 'class': 'td left' }, [ String(st.hint) ])
-			]));
-		}
-		if (st.blocked_reason) {
-			tbl.appendChild(E('tr', { 'class': 'tr' }, [
-				E('td', { 'class': 'td left' }, [ this.t('blocked_label') ]),
-				E('td', { 'class': 'td left' }, [ this.errorText(st.blocked_reason) ])
-			]));
-		}
-		clearNode(this.nodes.summary);
-		this.nodes.summary.appendChild(tbl);
-		var notes = st.notes || (st.release && (st.release.notes || st.release.body)) || '';
+
+		clearNode(this.nodes.statusInfo);
+		this.nodes.statusInfo.appendChild(infoTile(_('Device ID'), dev.primary || dev.board_name || '-'));
+		this.nodes.statusInfo.appendChild(infoTile(_('Current Version'), (st.current_version || '-') + (st.current_version_source ? ' (' + st.current_version_source + ')' : '')));
+		this.nodes.statusInfo.appendChild(infoTile(_('Candidate Version'), st.latest_version || rel.tag || '-'));
+		this.nodes.statusInfo.appendChild(infoTile(_('Published At'), rel.published_at || '-'));
+		this.nodes.statusInfo.appendChild(infoTile(_('Checksum Source'), sel ? (this.checksumText(sel) + (sel.sha256 ? ' / ' + String(sel.sha256).substring(0, 16) + '...' : '')) : '-'));
+		this.nodes.statusInfo.appendChild(infoTile(_('Last Check'), st.last_check_text || fmtTime(st.last_check)));
+		this.nodes.statusInfo.appendChild(infoTile(_('Target Asset'), sel ? sel.name : '-', true));
+
+		clearNode(this.nodes.statusNotes);
+		var notes = st.notes || rel.notes || rel.body || '';
 		if (notes) {
-			this.nodes.summary.appendChild(E('div', { 'style': 'margin-top:8px;' }, [
-				E('strong', {}, [ this.t('notes') + ': ' ]),
-				E('pre', { 'style': 'white-space:pre-wrap;margin:6px 0 0 0;' }, [ String(notes) ])
+			this.nodes.statusNotes.appendChild(E('div', { 'class': 'wu-notes' }, [
+				E('div', { 'class': 'wu-notes-title' }, [ _('Release Notes') ]),
+				E('div', { 'class': 'wu-notes-body' }, [ String(notes) ])
 			]));
 		}
 	},
@@ -1166,35 +1280,33 @@ return view.extend({
 			pct = 0;
 		pct = Math.max(0, Math.min(100, Math.round(pct)));
 
-		clearNode(this.nodes.progress);
-		var color = phase === 'error' ? '#d9534f' : (phase === 'applied' ? '#5cb85c' : '#337ab7');
-		this.nodes.progress.appendChild(E('div', { 'style': 'display:flex;justify-content:space-between;margin-bottom:2px;' }, [
-			E('span', {}, [ this.phaseText(phase) + (st.task ? ' [' + st.task + ']' : '') ]),
-			E('span', {}, [ pct + '%' ])
-		]));
-		this.nodes.progress.appendChild(E('div', { 'class': 'wrtupdate-bar' }, [
-			E('div', { 'style': 'width:' + pct + '%;background:' + color + ';' })
-		]));
+		var labelNode = this.nodes.phaseLabel;
+		var pctNode = this.nodes.phasePct;
+		var barNode = this.nodes.barFill;
+		if (labelNode)
+			labelNode.textContent = this.phaseText(phase) + (st.task ? ' [' + st.task + ']' : '');
+		if (pctNode)
+			pctNode.textContent = pct + '%';
+		if (barNode)
+			barNode.style.width = pct + '%';
 
-		var rows = [];
+		clearNode(this.nodes.progressMeta);
 		if (st.download) {
-			rows.push([ this.t('progress_file'), st.download.path || '-' ]);
-			rows.push([ this.t('progress_size'), fmtBytes(st.download.size) ]);
-			if (phase === 'downloading' || st.download.received != null) {
-				var recv = Number(st.download.received || 0);
-				var rate = Number(st.download.rate_bps || 0);
-				rows.push([ this.t('progress_received'), fmtBytes(recv) + (rate > 0 ? ' / ' + fmtBytes(rate) + '/s' : '') ]);
-			}
-			rows.push([ this.t('progress_verify'), st.download.verified ? (this.t('verified_yes') + ' ' + (st.download.sha256 || '')) : this.t('verified_no') ]);
-			rows.push([ this.t('progress_download_time'), fmtTime(st.download.downloaded_at) ]);
-			rows.push([ this.t('progress_verify_time'), fmtTime(st.download.verified_at) ]);
+			var recv = Number(st.download.received || 0);
+			var rate = Number(st.download.rate_bps || 0);
+			var parts = [
+				fmt('File: %s', st.download.path || '-'),
+				fmt('Size: %s', fmtBytes(st.download.size))
+			];
+			if (phase === 'downloading' || st.download.received != null)
+				parts.push(fmt('Received: %s', fmtBytes(recv) + (rate > 0 ? ' / ' + fmtBytes(rate) + '/s' : '')));
+			if (st.download.verified)
+				parts.push(fmt('Verified: %s', st.download.sha256 || ''));
+			var src = st.download_source || st.download.source || (st.selected && st.selected.download_source) || '';
+			if (src)
+				parts.push(fmt('Source: %s', this.mirrorSourceText(src)));
+			this.nodes.progressMeta.appendChild(E('div', {}, [ parts.join(' · ') ]));
 		}
-		if (st.selected)
-			rows.push([ this.t('progress_target'), st.selected.name || '-' ]);
-		if (st.applied_at)
-			rows.push([ this.t('progress_applied_time'), fmtTime(st.applied_at) ]);
-		if (rows.length)
-			this.nodes.progress.appendChild(makeKvTable(rows));
 
 		this.etaBase = null;
 		if (phase === 'downloading' && st.download && st.download.eta_seconds != null)
@@ -1205,34 +1317,55 @@ return view.extend({
 		var self = this;
 		var st = this.status || {};
 		var cands = Array.isArray(st.candidates) ? st.candidates : [];
+		var dev = st.device || {};
+		var canFilter = !!(dev.identifiers && dev.identifiers.length);
+		if (this.onlyDeviceCb) {
+			this.onlyDeviceCb.checked = canFilter && !!this.onlyDevice;
+			this.onlyDeviceCb.disabled = !canFilter;
+		}
+		if (this.nodes.onlyDeviceName)
+			this.nodes.onlyDeviceName.textContent = canFilter ? (dev.primary || dev.board_name || '') : _('not detected');
 		var query = this.searchInput ? (this.searchInput.value || '') : '';
 		this.search = query;
 		var filtered = [];
 		for (var i = 0; i < cands.length; i++) {
+			if (canFilter && this.onlyDevice && cands[i].device_match !== true)
+				continue;
 			if (matchQuery(cands[i], query))
 				filtered.push(cands[i]);
 		}
-		var last = this.history.length ? this.history[0] : ((st.selected && st.selected.name) ? st.selected.name : '');
-		clearNode(this.nodes.candidates);
+		var remembered = (st.remembered && st.remembered.asset) ? st.remembered : null;
+		var last = remembered ? remembered.asset :
+			(this.history.length ? this.history[0] : ((st.selected && st.selected.name) ? st.selected.name : ''));
+		if (this.nodes.candCount)
+			this.nodes.candCount.textContent = fmt('%s / %s', filtered.length, cands.length);
 
+		clearNode(this.nodes.candidates);
 		if (last) {
-			this.nodes.candidates.appendChild(E('div', { 'class': 'cbi-section-descr', 'style': 'margin:4px 0;' }, [
-				E('span', {}, [ this.t('remembered_prefix') + ' ' ]),
-				E('code', { 'class': 'wrtupdate-asset' }, [ last ])
+			this.nodes.candidates.appendChild(E('div', { 'class': 'wu-muted', 'style': 'margin-bottom:6px;' }, [
+				_('Last firmware:') + ' ' + last
 			]));
+			if (remembered && (remembered.device || remembered.config_name)) {
+				var rparts = [];
+				if (remembered.device)
+					rparts.push(fmt('Remembered device: %s', remembered.device));
+				if (remembered.config_name)
+					rparts.push(fmt('Remembered config: %s', remembered.config_name));
+				this.nodes.candidates.appendChild(E('div', { 'class': 'wu-muted', 'style': 'margin:-4px 0 6px 0;' }, [ rparts.join(' · ') ]));
+			}
 		} else {
-			this.nodes.candidates.appendChild(E('div', { 'class': 'cbi-section-descr' }, [ this.t('remembered_none') ]));
+			this.nodes.candidates.appendChild(E('div', { 'class': 'wu-muted', 'style': 'margin-bottom:6px;' }, [ _('No firmware remembered yet') ]));
 		}
 
 		if (this.history.length) {
-			var chips = E('div', { 'class': 'wrtupdate-chips' }, [
-				E('span', { 'style': 'font-size:12px;' }, [ this.t('history_prefix') ])
+			var chips = E('div', { 'class': 'wu-chips' }, [
+				E('span', {}, [ _('History:') ])
 			]);
 			var shown = this.history.slice(0, 5);
 			for (var h = 0; h < shown.length; h++) {
 				(function(asset) {
 					chips.appendChild(E('button', {
-						'class': 'btn cbi-button cbi-button-action wrtupdate-chip',
+						'class': 'wu-chip',
 						'type': 'button',
 						'title': asset,
 						'click': function() {
@@ -1245,75 +1378,75 @@ return view.extend({
 			}
 			if (last) {
 				chips.appendChild(E('button', {
-					'class': 'btn cbi-button cbi-button-action wrtupdate-chip',
+					'class': 'wu-chip',
 					'type': 'button',
 					'click': function() {
 						self.searchInput.value = last;
 						self.search = last;
 						self.refreshCandidates();
 					}
-				}, [ this.t('btn_use_last') ]));
+				}, [ _('Filter Last Firmware') ]));
 			}
 			this.nodes.candidates.appendChild(chips);
 		}
 
 		if (!cands.length) {
-			this.nodes.candidates.appendChild(E('div', { 'class': 'cbi-section-descr' }, [
-				st.error ? this.t('candidates_nofilter', this.errorText(st.error)) : this.t('candidates_none')
+			this.nodes.candidates.appendChild(E('div', { 'class': 'wu-empty' }, [
+				st.error ? fmt('No candidates: %s', this.errorText(st.error)) : _('No candidate assets yet. Click "Check for Updates".')
 			]));
+		} else if (!filtered.length) {
+			var emptyMsg = (canFilter && this.onlyDevice) ?
+				_('No firmware matches the currently detected device. Uncheck "Only show current detected device" to view all firmware.') :
+				_('No candidate matches the current filter.');
+			this.nodes.candidates.appendChild(E('div', { 'class': 'wu-empty' }, [ emptyMsg ]));
 		} else {
-			this.nodes.candidates.appendChild(E('div', { 'class': 'cbi-section-descr' }, [
-				this.t('candidates_count', filtered.length, cands.length)
+			var locked = this.isLocked();
+			var selected = st.selected || null;
+			var tbl = E('table', { 'class': 'wu-table' });
+			tbl.appendChild(E('tr', {}, [
+				E('th', {}, [ _('Asset') ]),
+				E('th', {}, [ _('Version') ]),
+				E('th', {}, [ _('Size') ]),
+				E('th', {}, [ _('Checksum') ]),
+				E('th', {}, [ _('Action') ])
 			]));
-			if (!filtered.length) {
-				this.nodes.candidates.appendChild(E('div', { 'class': 'cbi-section-descr' }, [ this.t('candidates_nomatch') ]));
-			} else {
-				var locked = this.isLocked();
-				var selected = st.selected || null;
-				var tbl = E('table', { 'class': 'table' });
-				tbl.appendChild(E('tr', { 'class': 'tr' }, [
-					E('th', { 'class': 'th left' }, [ this.t('col_asset') ]),
-					E('th', { 'class': 'th left' }, [ this.t('col_version') ]),
-					E('th', { 'class': 'th left' }, [ this.t('col_size') ]),
-					E('th', { 'class': 'th left' }, [ this.t('col_checksum') ]),
-					E('th', { 'class': 'th left' }, [ this.t('col_action') ])
-				]));
-				for (var c = 0; c < filtered.length; c++) {
-					(function(cand) {
-						var isSel = !!(selected && selected.name === cand.name);
-						var isRemembered = last === cand.name || self.history.indexOf(cand.name) >= 0;
-						var xtext = self.checksumText(cand);
-						if (cand.sha256)
-							xtext += ' / ' + String(cand.sha256).substring(0, 16) + '...';
-						if (cand.blocked_reason)
-							xtext = '! ' + self.errorText(cand.blocked_reason);
-						var nameCell = E('div', { 'class': 'wrtupdate-asset' }, [
-							E('span', {}, [ String(cand.name) ]),
-							isSel ? E('span', { 'style': 'margin-left:6px;color:#337ab7;' }, [ self.t('selected_badge') ]) : '',
-							isRemembered ? E('span', { 'style': 'margin-left:6px;color:#5cb85c;' }, [ self.t('remembered_badge') ]) : ''
-						]);
-						var actionCell;
-						if (isSel) {
-							actionCell = E('span', {}, [ '-' ]);
-						} else {
-							actionCell = E('button', {
-								'class': 'btn cbi-button cbi-button-action',
-								'type': 'button',
-								'disabled': locked ? true : null,
-								'click': function() { self.doSelect(cand.name); }
-							}, [ self.t('btn_select') ]);
-						}
-						tbl.appendChild(E('tr', { 'class': 'tr' + (isSel ? ' cbi-section-table-row-selected' : '') }, [
-							E('td', { 'class': 'td left' }, [ nameCell ]),
-							E('td', { 'class': 'td left' }, [ String(cand.version || '-') ]),
-							E('td', { 'class': 'td left' }, [ fmtBytes(cand.size) ]),
-							E('td', { 'class': 'td left' }, [ xtext ]),
-							E('td', { 'class': 'td left' }, [ actionCell ])
-						]));
-					})(filtered[c]);
-				}
-				this.nodes.candidates.appendChild(tbl);
+			for (var c = 0; c < filtered.length; c++) {
+				(function(cand) {
+					var isSel = !!(selected && selected.name === cand.name);
+					var isRemembered = last === cand.name || self.history.indexOf(cand.name) >= 0;
+					var xtext = self.checksumText(cand);
+					if (cand.sha256)
+						xtext += ' / ' + String(cand.sha256).substring(0, 12) + '...';
+					if (cand.blocked_reason)
+						xtext = '! ' + self.errorText(cand.blocked_reason);
+					var nameChildren = [ E('span', {}, [ String(cand.name) ]) ];
+					if (isSel)
+						nameChildren.push(E('span', { 'class': 'wu-tag sel' }, [ _('selected') ]));
+					if (isRemembered)
+						nameChildren.push(E('span', { 'class': 'wu-tag rem' }, [ _('last upgraded') ]));
+					if (cand.device_match === false)
+						nameChildren.push(E('span', { 'class': 'wu-tag other' }, [ _('Other device') ]));
+					var actionCell;
+					if (isSel) {
+						actionCell = E('span', { 'class': 'wu-muted' }, [ '-' ]);
+					} else {
+						actionCell = E('button', {
+							'class': 'btn cbi-button cbi-button-neutral wu-btn-sm',
+							'type': 'button',
+							'disabled': locked ? true : null,
+							'click': function() { self.doSelect(cand.name); }
+						}, [ _('Select') ]);
+					}
+					tbl.appendChild(E('tr', { 'class': isSel ? 'selected' : '' }, [
+						E('td', {}, [ E('div', { 'class': 'wu-mono' }, nameChildren) ]),
+						E('td', {}, [ String(cand.version || '-') ]),
+						E('td', {}, [ fmtBytes(cand.size) ]),
+						E('td', {}, [ xtext ]),
+						E('td', {}, [ actionCell ])
+					]));
+				})(filtered[c]);
 			}
+			this.nodes.candidates.appendChild(tbl);
 		}
 
 		var rejected = Array.isArray(st.rejected) ? st.rejected : [];
@@ -1321,11 +1454,10 @@ return view.extend({
 			var lines = [];
 			for (var r = 0; r < rejected.length; r++)
 				lines.push(rejected[r].name + '  ->  ' + rejected[r].reason);
-			var details = E('details', { 'style': 'margin-top:8px;' }, [
-				E('summary', {}, [ this.t('rejected_title', rejected.length) ]),
-				E('pre', { 'style': 'white-space:pre-wrap;margin:4px 0 0 0;font-size:12px;' }, [ lines.join('\n') ])
-			]);
-			this.nodes.candidates.appendChild(details);
+			this.nodes.candidates.appendChild(E('details', { 'style': 'margin-top:8px;' }, [
+				E('summary', { 'class': 'wu-muted' }, [ fmt('Rejected assets (%s)', rejected.length) ]),
+				E('pre', { 'class': 'wu-mono', 'style': 'white-space:pre-wrap;margin:6px 0 0 0;' }, [ lines.join('\n') ])
+			]));
 		}
 	},
 
@@ -1334,57 +1466,36 @@ return view.extend({
 		var pv = st.preview;
 		clearNode(this.nodes.preview);
 		if (!pv || typeof pv !== 'object') {
-			this.nodes.preview.appendChild(E('div', { 'class': 'cbi-section-descr' }, [ this.t('preview_empty') ]));
+			this.nodes.preview.appendChild(E('div', { 'class': 'wu-empty' }, [ _('Click "Preview Detection" to identify the device and candidate without downloading.') ]));
 			return;
 		}
 		var pdev = pv.device || {};
 		var sel = pv.selected || null;
 		var rows = [
-			[ this.t('preview_time'), pv.preview_text || '-' ],
-			[ this.t('preview_device'), pdev.primary || pdev.board_name || '-' ],
-			[ this.t('preview_current'), pv.current_version || '-' ],
-			[ this.t('preview_scheme'), pv.scheme_used || pv.scheme || '-' ],
-			[ this.t('preview_version'), pv.latest_version || '-' ],
-			[ this.t('preview_asset'), sel ? sel.name : (pv.needs_selection ? this.t('preview_multiple') : '-') ],
-			[ this.t('preview_checksum'), sel ? (this.checksumText(sel) + (sel.sha256 ? ' / ' + sel.sha256 : '')) : '-' ],
-			[ this.t('preview_error'), pv.error ? this.errorText(pv.error) : (pv.hint || '-') ]
+			[ _('Preview Time'), pv.preview_text || '-' ],
+			[ _('Detected Device'), pdev.primary || pdev.board_name || '-' ],
+			[ _('Current Version'), pv.current_version || '-' ],
+			[ _('Scheme'), pv.scheme_used || pv.scheme || '-' ],
+			[ _('Candidate Version'), pv.latest_version || '-' ],
+			[ _('Candidate Asset'), sel ? sel.name : (pv.needs_selection ? _('multiple candidates, selection required') : '-') ],
+			[ _('Checksum Source'), sel ? (this.checksumText(sel) + (sel.sha256 ? ' / ' + sel.sha256 : '')) : '-' ],
+			[ _('Message'), pv.error ? this.errorText(pv.error) : (pv.hint || '-') ]
 		];
-		this.nodes.preview.appendChild(makeKvTable(rows));
+		var tbl = E('table', { 'class': 'wu-preview-table' });
+		for (var i = 0; i < rows.length; i++) {
+			tbl.appendChild(E('tr', {}, [
+				E('td', {}, [ rows[i][0] ]),
+				E('td', {}, [ String(rows[i][1]) ])
+			]));
+		}
+		this.nodes.preview.appendChild(tbl);
 	},
 
 	refreshLog: function() {
 		var st = this.status || {};
 		var lines = Array.isArray(st.log_tail) ? st.log_tail : [];
-		this.nodes.log.textContent = lines.length ? lines.join('\n') : this.t('log_empty');
+		this.nodes.log.textContent = lines.length ? lines.join('\n') : _('(no log yet)');
 		this.nodes.log.scrollTop = this.nodes.log.scrollHeight;
-	},
-
-	refreshConfig: function() {
-		var st = this.status || {};
-		var cfg = st.config || {};
-		var tbl = E('table', { 'class': 'table' });
-		tbl.appendChild(E('tr', { 'class': 'tr' }, [
-			E('th', { 'class': 'th left' }, [ 'option' ]),
-			E('th', { 'class': 'th left' }, [ this.t('config_value') ]),
-			E('th', { 'class': 'th left' }, [ this.t('config_help') ])
-		]));
-		for (var i = 0; i < OPTION_KEYS.length; i++) {
-			var key = OPTION_KEYS[i];
-			var val;
-			if (key === 'token_file')
-				val = cfg.token_configured ? this.t('configured') : this.t('not_configured');
-			else if (typeof cfg[key] === 'boolean')
-				val = cfg[key] ? this.t('auto_yes') : this.t('auto_no');
-			else
-				val = (cfg[key] == null || cfg[key] === '') ? '-' : String(cfg[key]);
-			tbl.appendChild(E('tr', { 'class': 'tr' }, [
-				E('td', { 'class': 'td left', 'style': 'vertical-align:top;white-space:nowrap;' }, [ E('code', {}, [ key ]) ]),
-				E('td', { 'class': 'td left', 'style': 'vertical-align:top;word-break:break-all;' }, [ val ]),
-				E('td', { 'class': 'td left', 'style': 'vertical-align:top;' }, [ this.t('cfg_' + key) ])
-			]));
-		}
-		clearNode(this.nodes.config);
-		this.nodes.config.appendChild(tbl);
 	},
 
 	handleSave: null,

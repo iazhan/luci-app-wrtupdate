@@ -295,7 +295,11 @@ function loadUcode() {
 		'make_candidate', 'finalize_checksum', 'check_digest', 'apply_selection',
 		'candidate_still_valid', 'check_version_gate', 'resolve_asset_url', 'repo_path',
 		'api_endpoint', 'web_base', 'parse_web_asset_links', 'html_unescape',
-		'default_checksum_names', 'version_parts', 'safe_asset_name', 'opt_bool', 'selftest'
+		'default_checksum_names', 'version_parts', 'safe_asset_name', 'opt_bool', 'selftest',
+		'asset_template', 'pick_latest_candidate', 'choose_candidate',
+		'build_selection_record', 'load_selection', 'save_selection', 'enrich_manifest_candidate',
+		'mirror_presets', 'mirror_preset_by_id', 'normalize_mirror_mode', 'mirror_source_label',
+		'apply_mirror_template', 'mirror_candidates', 'config_summary'
 	];
 	src += '\nreturn { ' + exportsList.join(', ') + ' };\n';
 	const factory = new Function('__shim', 'with (__shim) {\n' + src + '\n}');
@@ -429,8 +433,9 @@ eq('factory is rejected', selFilename.rejected.some(r => r.name === PT_FACTORY),
 eq('checksum file is rejected as candidate', selFilename.rejected.some(r => r.name === 'sha256sums_pretty.txt'), true);
 
 const selZn = api.select_from_release(release, { ...cfgFilename, device: 'zn_m2' }, znDev, { found: false }, null);
-eq('device mismatch yields no candidate', selZn.candidates.length, 0);
-eq('device mismatch reason', selZn.reason, 'no_matching_asset');
+eq('other device candidate stays listed', selZn.candidates.length, 1);
+eq('other device candidate device_match false', selZn.candidates[0].device_match, false);
+eq('other device candidate no error', selZn.error, null);
 
 const manifestOk = {
 	found: true, valid: true,
@@ -462,6 +467,57 @@ eq('unsupported scheme rejected', api.select_from_release(release, { ...cfgFilen
 const relMulti = { ...release, assets: release.assets.concat([{ name: 'immortalwrt_PT1500-H01_youhua_pt1500_h01_2p5g_sysupgrade_20261218_010000.itb', size: 12345678, browser_download_url: 'https://example.invalid/fw2.itb', digest: '' }]) };
 const selMulti = api.select_from_release(relMulti, cfgFilename, ptDev, { found: false }, null);
 eq('multiple candidates listed', selMulti.candidates.length, 2);
+
+/* 4b. all-device listing, template identity and remembered selection */
+const ZN_M2_ASSET = 'libwrt_ZN_M2-NOWiFi_zn_m2_sysupgrade_20261220_201115.bin';
+const ZN_M2_ASSET_NEXT = 'libwrt_ZN_M2-NOWiFi_zn_m2_sysupgrade_20261221_010203.bin';
+const multiRelease = {
+	...release,
+	tag_name: 'multi-2026.12.20-20-11',
+	assets: [
+		release.assets[0],
+		release.assets[1],
+		release.assets[2],
+		{ name: ZN_M2_ASSET, size: 5000, browser_download_url: 'https://example.invalid/zn.bin', digest: 'sha256:' + SHA_A }
+	]
+};
+const selAutoAll = api.select_from_release(multiRelease, { ...cfgFilename, scheme: 'auto' }, ptDev, manifestOk, null);
+eq('auto lists all sysupgrade assets', selAutoAll.candidates.length, 2);
+eq('auto marks current device match', selAutoAll.candidates.filter(c => c.device_match).length, 1);
+eq('auto marks other device false', selAutoAll.candidates.find(c => c.name === ZN_M2_ASSET).device_match, false);
+eq('auto enriches manifest asset', selAutoAll.candidates.find(c => c.name === PT_ASSET).manifest_used, true);
+eq('auto manifest scheme used', selAutoAll.scheme_used, 'manifest');
+eq('template strips timestamp', api.asset_template(ZN_M2_ASSET, {}), 'libwrt_ZN_M2-NOWiFi_zn_m2_sysupgrade_{version}.bin');
+eq('template stable across releases', api.asset_template(ZN_M2_ASSET, {}), api.asset_template(ZN_M2_ASSET_NEXT, {}));
+check('template differs across devices', api.asset_template(ZN_M2_ASSET, {}) !== api.asset_template(PT_ASSET, {}));
+eq('template respects version_regex', api.asset_template('myfw-v2.3.4-sysupgrade.bin', { version_regex: 'v([0-9.]+)' }), 'myfw-v{version}-sysupgrade.bin');
+
+const remembered = { asset: ZN_M2_ASSET, template: api.asset_template(ZN_M2_ASSET, {}), device: 'zn_m2', config_name: 'ZN_M2-NOWiFi' };
+const choiceMem = api.choose_candidate(selAutoAll.candidates, cfgFilename, ptDev, '', remembered);
+eq('remembered selection found across device mismatch', choiceMem.source, 'remembered');
+eq('remembered selects other-device asset', choiceMem.candidate.name, ZN_M2_ASSET);
+const choiceDev = api.choose_candidate(selAutoAll.candidates, cfgFilename, ptDev, '', null);
+eq('single device match chosen automatically', choiceDev.source, 'device');
+eq('single device match is PT', choiceDev.candidate.name, PT_ASSET);
+const noMatch = api.choose_candidate(selAutoAll.candidates.filter(c => !c.device_match), cfgFilename, ptDev, '', null);
+eq('no device match requires manual selection', noMatch.candidate, null);
+eq('device match count zero', noMatch.device_matches, 0);
+
+const nextRelease = {
+	...multiRelease,
+	assets: multiRelease.assets.map(a => a.name === ZN_M2_ASSET ? { ...a, name: ZN_M2_ASSET_NEXT } : a)
+};
+const selNext = api.select_from_release(nextRelease, { ...cfgFilename, scheme: 'auto' }, ptDev, manifestOk, null);
+const choiceNext = api.choose_candidate(selNext.candidates, cfgFilename, ptDev, '', remembered);
+eq('remembered matches next version asset', choiceNext.candidate.name, ZN_M2_ASSET_NEXT);
+const rec = api.build_selection_record(cfgFilename, ptDev, selAutoAll.candidates.find(c => c.name === ZN_M2_ASSET));
+eq('remembered record template', rec.template, 'libwrt_ZN_M2-NOWiFi_zn_m2_sysupgrade_{version}.bin');
+eq('remembered record version', rec.version, '20261220201115');
+const selPath = path.join(tmp, 'selection.json');
+check('save remembered selection', api.save_selection({ selection_file: selPath }, rec));
+const loadedSel = api.load_selection({ selection_file: selPath });
+eq('load remembered asset', loadedSel.asset, ZN_M2_ASSET);
+eq('load remembered template', loadedSel.template, rec.template);
 
 /* 5. checksum parsing and resolution */
 const pretty = `${SHA_A}  ${PT_ASSET}\n${SHA_B}  sha256sums_pretty.txt\n`;
@@ -524,7 +580,7 @@ eq('gate blocks same version', api.check_version_gate(cfgFilename, stSame, false
 eq('gate force allows same', api.check_version_gate(cfgFilename, stSame, true).ok, true);
 
 check('candidate valid', api.candidate_still_valid({ ...selFilename.candidates[0], sha256: SHA_A, blocked_reason: null }, cfgFilename, ptDev).ok);
-eq('candidate rejects device mismatch', api.candidate_still_valid(selFilename.candidates[0], cfgFilename, znDev).error, 'device_mismatch');
+check('candidate allows explicit manual device mismatch', api.candidate_still_valid(selFilename.candidates[0], cfgFilename, znDev).ok);
 eq('candidate rejects path traversal name', api.candidate_still_valid({ ...selFilename.candidates[0], name: '../evil.itb' }, cfgFilename, ptDev).error, 'invalid_asset_name');
 eq('candidate rejects initramfs', api.candidate_still_valid({ ...selFilename.candidates[0], name: PT_RECOVERY }, cfgFilename, ptDev).error, 'asset_rejected:excluded_token:initramfs');
 check('asset_match mismatch rejected', !api.candidate_still_valid({ ...selFilename.candidates[0], sha256: SHA_A }, { ...cfgFilename, asset_match: 'NOPE' }, ptDev).ok);
@@ -533,6 +589,31 @@ check('asset_match mismatch rejected', !api.candidate_still_valid({ ...selFilena
 eq('resolve mirror prefix', api.resolve_asset_url({ name: 'a.itb', browser_download_url: 'https://github.com/o/r/releases/download/t/a.itb' }, { mirror: 'https://mirror.example/fw' }), 'https://mirror.example/fw/a.itb');
 eq('resolve mirror template url', api.resolve_asset_url({ name: 'a.itb', browser_download_url: 'https://github.com/o/r/releases/download/t/a.itb' }, { mirror: 'https://proxy.example/{url}' }), 'https://proxy.example/https://github.com/o/r/releases/download/t/a.itb');
 eq('resolve mirror template asset', api.resolve_asset_url({ name: 'a.itb', browser_download_url: 'https://github.com/o/r/releases/download/t/a.itb' }, { mirror: 'https://mirror.example/{asset}' }), 'https://mirror.example/a.itb');
+const mirrorUrl = 'https://github.com/o/r/releases/download/t/a.itb';
+const presets = api.mirror_presets();
+check('mirror presets available', presets.length >= 3 && presets.some(p => p.id === 'ghproxy' && p.template.includes('{url}')));
+check('legacy mirror is custom mode', api.normalize_mirror_mode({ mirror: 'https://mirror.example/fw' }) === 'custom');
+check('legacy empty mirror is direct mode', api.normalize_mirror_mode({}) === 'direct');
+check('explicit auto mode kept', api.normalize_mirror_mode({ mirror_mode: 'auto', mirror: 'x' }) === 'auto');
+const mAuto = api.mirror_candidates({ mirror_mode: 'auto' }, mirrorUrl, 'a.itb');
+eq('auto chain starts direct', mAuto[0].source, 'direct');
+check('auto chain has built-in presets', mAuto.some(x => x.source === 'preset:ghproxy' && x.url === 'https://gh-proxy.com/' + mirrorUrl));
+eq('direct chain length', api.mirror_candidates({ mirror_mode: 'direct' }, mirrorUrl, 'a.itb').length, 1);
+const mPreset = api.mirror_candidates({ mirror_mode: 'preset', mirror_preset: 'ghfast' }, mirrorUrl, 'a.itb');
+eq('preset chain first url', mPreset[0].url, 'https://ghfast.top/' + mirrorUrl);
+eq('preset chain falls back direct', mPreset[1].source, 'direct');
+const mCustom = api.mirror_candidates({ mirror_mode: 'custom', mirror: 'https://mirror.example/{asset}' }, mirrorUrl, 'a.itb');
+eq('custom mirror chain first url', mCustom[0].url, 'https://mirror.example/a.itb');
+eq('custom mirror chain fallback direct', mCustom[1].source, 'direct');
+const mAutoCustom = api.mirror_candidates({ mirror_mode: 'auto', mirror: 'https://mirror.example/{url}' }, mirrorUrl, 'a.itb');
+check('auto chain includes custom mirror', mAutoCustom.some(x => x.source === 'custom'));
+check('auto does not mirror non-github urls', api.mirror_candidates({ mirror_mode: 'auto' }, 'https://ghe.example/o/r/releases/download/a.itb', 'a.itb').length === 1);
+const mPage = api.mirror_candidates({ mirror_mode: 'auto' }, 'https://github.com/o/r/releases/latest', '', { page_only: true });
+check('page fallback chain mirrors github pages', mPage.length >= 3 && mPage[1].source.startsWith('preset:'));
+const mSummary = api.config_summary({ repo: 'o/r', mirror: 'https://mirror.example/{url}' });
+eq('config summary mirror mode', mSummary.mirror_mode, 'custom');
+check('config summary provides presets', Array.isArray(mSummary.mirror_presets) && mSummary.mirror_presets.length >= 3);
+eq('mirror source label', api.mirror_source_label('preset:ghproxy'), 'gh-proxy.com');
 eq('api endpoint default', api.api_endpoint({ repo: 'o/r' }, '/releases/latest'), 'https://api.github.com/repos/o/r/releases/latest');
 eq('api endpoint GHE repo template', api.api_endpoint({ repo: 'o/r', api_url: 'https://ghe.example/api/v3/{repo}' }, '/releases/latest'), 'https://ghe.example/api/v3/o/r/releases/latest');
 eq('web base from GHE', api.web_base({ api_url: 'https://ghe.example/api/v3' }), 'https://ghe.example');

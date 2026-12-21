@@ -9,7 +9,7 @@
 | 目录 | 包名 | 作用 |
 | --- | --- | --- |
 | `wrtupdate/` | `wrtupdate` | `/usr/sbin/wrtupdate`、procd 服务 `/etc/init.d/wrtupdate`、默认配置 `/etc/config/wrtupdate` |
-| `luci-app-wrtupdate/` | `luci-app-wrtupdate` | LuCI 页面 **系统 → 固件在线升级**、菜单/ACL、rpcd 插件 `luci.wrtupdate` |
+| `luci-app-wrtupdate/` | `luci-app-wrtupdate` | LuCI 页面 **系统 → 固件在线升级**、菜单/ACL、rpcd 插件 `luci.wrtupdate`、中文语言包源 `po/zh_Hans/wrtupdate.po` |
 | `scripts/` | - | 可选辅助脚本（`gen-wrtupdate-manifest.sh`）与离线验证脚本（`test-core.mjs`、`test-ui.mjs`） |
 
 固定约定：
@@ -78,9 +78,9 @@ opkg install /tmp/wrtupdate_*.ipk /tmp/luci-app-wrtupdate_*.ipk
 
 1. Release 至少包含一个升级固件资产，文件名同时满足：
    - 包含 `sysupgrade`（默认规则；或用 `asset_regex` 自定义）
-   - 包含当前设备标识（来自 `board_name`、`/etc/board.json` 或 UCI `device`，匹配时忽略大小写与 `-`、`_`、`,`、空格、厂商前缀差异）
    - 扩展名为 `.bin`、`.itb`、`.img`、`.img.gz`、`.tar.gz`、`.trx` 之一
    - 不包含 `initramfs`、`recovery`、`factory`、`kernel`、`rootfs`、`u-boot`/`uboot`、`sha256sums` 等非 OTA 关键词
+   - 多设备仓库中，文件名不必只含当前设备：所有合法的 `sysupgrade` 资产都会进入候选列表，并标记是否匹配当前设备（匹配规则忽略大小写与 `-`、`_`、`,`、空格、厂商前缀差异，设备标识来自 `board_name`、`/etc/board.json` 或 UCI `device`）
 2. 版本可以从以下任一来源提取：
    - 资产文件名中的时间戳（如 `20261217_153209` / `2026.12.17-15-32-09`）
    - Release tag 中的时间戳（如 `PT1500-H01-2026.12.17-15-32`，与资产时间戳按共同精度比较）
@@ -90,6 +90,13 @@ opkg install /tmp/wrtupdate_*.ipk /tmp/luci-app-wrtupdate_*.ipk
    - 或 `<asset>.sha256` / `<asset>.sha256sum`
    - 或 GitHub API 资产 `digest`（`sha256:...`）
    - 或 `wrtupdate.json` 中的 `sha256`
+
+只配置一个 `repo` 时的选择行为：
+
+- 若仓库只有一个与当前设备匹配的候选，自动选中；若存在多个匹配候选或仅有一个未匹配候选，则在页面列出候选要求手动选择。
+- 页面“只显示当前识别的设备”复选框在有设备匹配项时默认勾选，只展示匹配设备固件；取消勾选后显示该仓库 Release 中全部合法固件（其他设备固件带 `Other device` 标记，选择/升级时需确认）。
+- 用户手动选择某固件后，会将该固件的版本系列模板（如 `libwrt_ZN_M2-NOWiFi_zn_m2_sysupgrade_{version}.bin`）连同设备、配置名、版本写入 `/etc/wrtupdate-selection.json`；下次检查更新时按该系列匹配最新版本并自动选中，即使用户选择的是非当前识别的设备也能继续跟踪其新版本。
+- 自动下载/刷写（`auto_download=1` / `auto_apply=1`）只对 `device_match=true` 的候选执行，绝不会自动处理标记为其他设备的固件。
 
 示例（无需新增任何 Release 资产）：
 
@@ -141,8 +148,10 @@ UCI `option scheme` 支持：
 
 无论哪种方案：
 
-- 候选不唯一、没有候选或设备不匹配时不会自动下载或刷写；页面会列出候选、排除原因，并要求手动选择（多候选时）。
-- 设备不匹配或资产不匹配始终拒绝。
+- `filename`、`regex` 与 `auto` 的 Release 资产扫描都会列出全部合法的 `sysupgrade` 候选（不再按设备硬过滤），每个候选带 `device_match` 标记；页面默认只显示当前识别设备的候选，可取消勾选查看全部。
+- 自动选中顺序：已选/升级流程保留的候选 → 记住的固件系列（`/etc/wrtupdate-selection.json`）中匹配当前 Release 的最新版本 → 仅有 1 个 `device_match=true` 的候选；否则需要手动选择或确认。
+- 当前设备没有匹配候选、仅有其他设备候选时不会自动下载或刷写；页面会提示并保留候选供手动选择。
+- 资产本身仍须通过 `asset_match`/`asset_regex`/排除关键词等校验；`initramfs`/`recovery` 镜像永不进入 OTA 候选。
 - 任何方案都不会把 `initramfs`/`recovery` 镜像当成在线升级包。
 
 配置示例：
@@ -218,11 +227,45 @@ config wrtupdate 'main'
 - API 返回 403/限流/网络错误/无效 JSON 时自动走网页兜底：
   - `/releases/latest` 重定向获取 tag（或 `/releases` 页面）
   - `/releases/expanded_assets/<tag>` 解析资产链接，失败再解析 release 页面
-- `mirror`：资产下载前缀/模板。支持：
+- 镜像加速（`option mirror_mode`）：
+  - `auto`（推荐）：先直连 GitHub；连接失败、超时或下载失败时自动按顺序尝试内置镜像；若同时配置了自定义 `mirror`，会加入回退链。
+  - `direct`：只使用 GitHub 官方地址，不使用任何镜像。
+  - `preset`：优先使用 `mirror_preset` 指定的内置镜像，失败后回退 GitHub 直连。
+  - `custom`：使用 `mirror` 自定义模板或前缀，失败后回退 GitHub 直连。
+- 内置镜像（`option mirror_preset`，均为 `{url}` 模板，第三方代理可用性可能变化）：
+  - `ghproxy`：`https://gh-proxy.com/{url}`
+  - `ghfast`：`https://ghfast.top/{url}`
+  - `mirror-ghproxy`：`https://mirror.ghproxy.com/{url}`
+  - `moeyy`：`https://github.moeyy.xyz/{url}`
+- `mirror`：自定义镜像前缀/模板（旧配置只有 `mirror` 且无 `mirror_mode` 时按 `custom` 处理，`mirror` 为空按 `direct` 处理）：
   - 目录前缀（自动追加 `/<asset>`）：`mirror 'https://mirror.example.com/releases'`
   - 模板：`mirror 'https://ghproxy.example.net/{url}'` 或 `mirror 'https://mirror.example.com/{asset}'`
+- 镜像/回退适用于固件下载、校验文件下载以及 GitHub 网页兜底；GitHub API 仍直连 `api.github.com`（或 `api_url`）。镜像只承担传输，仍强制校验大小与 SHA-256，多来源哈希冲突仍拒绝升级；`token_file` 的 token 只发给 GitHub API，绝不发送给镜像。
 - `proxy`：传给 `curl -x` 的 HTTP 代理。
 - `token_file`：只读 token 文件路径；仅用于 GitHub API 请求，不会写入日志或状态 JSON。API 受限时可配置。
+
+## 编译期预配置
+
+两个构建仓库（`RTL9617C-WRT`、`OpenWrt-Builder`）支持在编译时预置默认升级设置，固件首次启动后页面“升级设置”即显示这些值，用户仍可在页面或 UCI 中修改；升级时默认保留配置。
+
+优先级：环境变量 `WRTUPDATE_*` > `configs/<配置名>.wrtupdate.conf` > `scripts/diy-6-wrtupdate.sh` 默认值。
+
+示例 `configs/<配置名>.wrtupdate.conf`：
+
+```sh
+WRTUPDATE_REPO=iazhan/RTL9617C-WRT
+WRTUPDATE_DEVICE=youhua_pt1500_h01_2p5g
+WRTUPDATE_CONFIG_NAME=PT1500-H01
+WRTUPDATE_SCHEME=auto
+WRTUPDATE_MIRROR_MODE=auto
+WRTUPDATE_MIRROR_PRESET=
+WRTUPDATE_MIRROR=
+WRTUPDATE_AUTO_CHECK=1
+WRTUPDATE_AUTO_DOWNLOAD=0
+WRTUPDATE_AUTO_APPLY=0
+```
+
+支持的变量与 UCI 选项一一对应：`WRTUPDATE_REPO`、`WRTUPDATE_DEVICE`、`WRTUPDATE_CONFIG_NAME`、`WRTUPDATE_SCHEME`、`WRTUPDATE_ASSET_MATCH`、`WRTUPDATE_ASSET_REGEX`、`WRTUPDATE_MANIFEST_NAME`、`WRTUPDATE_VERSION_REGEX`、`WRTUPDATE_CHECKSUM_FILES`、`WRTUPDATE_REQUIRE_CHECKSUM`、`WRTUPDATE_INCLUDE_PRERELEASE`、`WRTUPDATE_AUTO_CHECK`、`WRTUPDATE_AUTO_DOWNLOAD`、`WRTUPDATE_AUTO_APPLY`、`WRTUPDATE_KEEP_CONFIG`、`WRTUPDATE_ALLOW_DOWNGRADE`、`WRTUPDATE_MIRROR_MODE`、`WRTUPDATE_MIRROR_PRESET`、`WRTUPDATE_MIRROR`、`WRTUPDATE_PROXY`、`WRTUPDATE_API_URL`、`WRTUPDATE_WEB_URL`、`WRTUPDATE_TOKEN_FILE`。构建脚本会校验 `repo` 格式、枚举值、布尔值、内置镜像 ID 与自定义镜像 HTTPS 前缀，校验失败会终止构建。
 
 ## 升级流程
 
@@ -264,6 +307,8 @@ config wrtupdate 'main'
     option auto_apply '0'
     option keep_config '1'
     option allow_downgrade '0'
+    option mirror_mode 'auto'
+    option mirror_preset ''
     option mirror ''
     option proxy ''
     option api_url ''
@@ -289,7 +334,9 @@ config wrtupdate 'main'
 | `auto_apply` | 必须显式设为 1 才会自动刷写；仍完整执行设备匹配、SHA-256、`sysupgrade -T`，且只自动升级可比较的新版本 |
 | `keep_config` | 1 保留配置；0 在固件 `sysupgrade` 支持 `-n` 时不保留配置 |
 | `allow_downgrade` | 0 禁止降级；1 允许手动升级到更低版本（自动任务仍不会降级） |
-| `mirror` | 下载镜像前缀或模板（`{url}` / `{asset}`） |
+| `mirror_mode` | `auto` 直连失败后自动用镜像 / `direct` 不使用镜像 / `preset` 使用指定内置镜像 / `custom` 使用自定义镜像 |
+| `mirror_preset` | 内置镜像 ID：`ghproxy`、`ghfast`、`mirror-ghproxy`、`moeyy` |
+| `mirror` | 自定义下载镜像前缀或模板（`{url}` / `{asset}`） |
 | `proxy` | curl HTTP 代理 |
 | `api_url` | GitHub Enterprise API 基址（可含 `{repo}` 模板） |
 | `web_url` | 可选网页兜底基址覆盖 |
@@ -307,7 +354,7 @@ wrtupdate download   # 下载当前选中候选
 wrtupdate verify     # 校验大小与 SHA-256
 wrtupdate upgrade    # 完整流程（必要时重新检查、下载、校验、预检、刷写）
 wrtupdate upgrade --force   # 显式强制刷写（不可比较版本/同版本/降级）
-wrtupdate select <asset>    # 多候选时选择资产（须在候选列表中）
+wrtupdate select <asset>    # 从当前 Release 全部合法候选中选择资产并记住其版本系列
 wrtupdate cancel     # 取消后台任务并清理临时文件
 wrtupdate backup     # 调用 sysupgrade --create-backup 生成系统配置备份到 /tmp/wrtupdate/
 wrtupdate backup --output /tmp/backup.tar.gz          # 指定备份输出路径
@@ -318,18 +365,23 @@ wrtupdate selftest   # 纯函数自检（设备归一化/版本/资产/校验/�
 
 LuCI 页面功能：
 
-- 10 列响应式网格布局（桌面多列，窄屏折叠为 2 列 / 1 列），状态、进度、候选、预览、日志与配置分区展示
-- 状态概览：设备、当前版本、候选版本、发布时间、更新说明、资产名/大小、校验值来源
+- 顶部胶囊标签页 + 卡片式响应式布局（无外层大卡片）：
+  - **运行状态**：系统与 Release 信息卡片、升级操作卡片（进度/倒计时、检查/预览/下载/校验/升级/取消/备份按钮、强制刷写开关）、候选固件列表与识别预览
+  - **升级设置**：基础配置表单（设备/仓库/识别方案等）、可折叠的网络与镜像选项（镜像模式 auto/direct/preset/custom、内置镜像选择、自定义模板、代理等）、升级选项（保留配置、SHA-256、自动检查/下载/刷写等）与保存/重新加载
+  - **运行日志**：深色实时日志区（2 秒轮询）
+- 卡片保持当前 LuCI 主题底色与边框；配色、按钮、标签页和状态色均跟随当前 LuCI 主题变量（`--mf-*` / `--primary-color-*` / `--*-color-*`）与原生 `btn cbi-button-*` 样式
+- 状态概览：设备、当前版本、候选版本、发布时间、更新说明、资产名/大小、校验值来源、最近检查
 - 按钮：检查更新、测试识别/预览、下载、校验 SHA-256、升级（确认）、取消、下载系统备份、强制刷写开关
 - 进度、下载速率、已用时间/下载剩余倒计时、刷写后重启倒计时；实时日志轮询（2 秒）
 - 后台任务期间锁定关键按钮，失败或结束后自动恢复；RPC 调用期间同样防重复点击
-- 多候选列表（手动选择）、未匹配资产及原因折叠列表
+- 多候选列表（手动选择）：“只显示当前识别的设备”复选框（偏好保存到浏览器 `localStorage` 的 `wrtupdate.only_device`），默认仅展示当前设备匹配项；取消勾选显示 Release 中全部设备固件并给其他设备固件加 `Other device` 标签；选择/升级非当前设备固件时弹确认；未匹配资产及原因折叠列表
+- 选择记忆：手动选择固件后保存其版本系列模板到 `/etc/wrtupdate-selection.json`，下次检查自动匹配该系列新版本并在页面显示记住的固件、设备与配置名；删除该文件即可重置选择
 - 记住上次升级/选择的固件名与最近历史，支持空格分隔多关键词模糊搜索与一键筛选上次固件
 - 系统备份下载（基于 `sysupgrade --create-backup`，通过 rpcd 返回 base64 由浏览器保存为 `.tar.gz`）
-- 页面中英文切换（默认跟随浏览器中文环境，缺失文案回退英文），配置项逐条附带说明
-- 配置摘要（只读展示全部 option 与说明，配置在 `/etc/config/wrtupdate` 修改）
+- 中文界面通过 LuCI 语言包实现：`po/zh_Hans/wrtupdate.po` 由 `luci.mk` 编译为 `luci-i18n-wrtupdate-zh-cn`（安装 `wrtupdate.zh-cn.lmo`），页面只使用 `_()` 与 msgid，不再提供页内语言切换；其他语言回退英文
+- “基础配置”表单通过 LuCI `uci` 模块读写和保存 `/etc/config/wrtupdate`（上游仓库、设备、方案、过滤/正则、校验文件、自动任务、网络镜像等），不再显示只读配置摘要表
 
-前端不直接执行 shell；通过 rpcd 对象 `luci.wrtupdate` 的 `status` / `backup`（读权限）与 `action` / `select` / `cancel`（写权限）方法调用后端固定命令，ACL 最小化且不暴露任意命令参数。
+前端不直接执行 shell；通过 rpcd 对象 `luci.wrtupdate` 的 `status` / `backup`（读权限）与 `action` / `select` / `cancel`（写权限）方法调用后端固定命令，并通过受 ACL 限制的 `uci` 模块读写 `wrtupdate` 配置；ACL 最小化且不暴露任意命令参数。
 
 ## GitHub Actions 发布示例
 
@@ -369,13 +421,13 @@ LuCI 页面功能：
 | --- | --- |
 | `checksum_missing` | Release 没有可识别的校验文件、digest 或 manifest `sha256`。发布 `sha256sums_pretty.txt`，或在 `/etc/config/wrtupdate` 显式 `require_checksum '0'`（仅做 `sysupgrade -T`，风险自负）。 |
 | `checksum_conflict` | manifest / GitHub digest / 校验文件给出的哈希不一致。检查发布流程是否重新计算了全部校验值。 |
-| `api_rate_limited` / `release_fetch_failed` | GitHub API 限流或网络问题。插件会自动尝试网页兜底；仍失败时检查网络/`proxy`/`mirror`，或配置只读 `token_file` 后重试。 |
+| `api_rate_limited` / `release_fetch_failed` | GitHub API 限流或网络问题。插件会自动尝试网页兜底（网页兜底也可走 `auto`/镜像），仍失败时检查网络/`proxy`/`mirror_mode`，或配置只读 `token_file` 后重试。 |
 | `device_mismatch` / `no_matching_asset` | 资产名不含当前设备标识或缺少 `sysupgrade`。在页面查看排除原因；确认 `board_name`，必要时设置 `option device` 或 `asset_match`/`asset_regex`。 |
 | `manifest_device_mismatch` / `manifest_asset_missing` | `wrtupdate.json` 的目标设备或资产名与发布内容不一致。修正清单；`auto` 会回退 filename，`manifest` 会拒绝。 |
-| `multiple_candidates` / 需选择 | 同一 Release 有多个匹配资产。页面列出候选，选择后再下载/升级。 |
+| `multiple_candidates` / 需选择 | 同一 Release 有多个候选（或存在其他设备候选）。页面默认只显示当前设备，取消勾选“只显示当前识别的设备”可查看全部并选择；选择后自动记住该固件系列。 |
 | 空间不足 | 下载前检查 `/tmp` 可用空间（固件大小 + 1 MiB）。清理 `/tmp/wrtupdate` 或旧日志/临时文件后重试。 |
 | `sysupgrade -T` 失败 | 镜像格式/平台与当前固件不匹配或下载损坏。校验通过仍失败时不要强行绕过，重新检查资产来源。 |
-| 下载失败 / 网络超时 | 检查 DNS、`proxy`、`mirror`；下载使用 `--connect-timeout 20 --speed-time 60 --speed-limit 1024` 并在失败时清理 `.part`。 |
+| 下载失败 / 网络超时 | 检查 DNS、`proxy`、`mirror_mode`；使用 `auto` 时下载失败会按顺序切换镜像并记录 `download_source`/尝试来源，下载使用 `--connect-timeout 20 --speed-time 60 --speed-limit 1024` 并在每次失败时清理 `.part`。 |
 | 版本无法比较（`incomparable`） | `/etc/wrtupdate-version`、`DISTRIB_REVISION` 与资产版本格式无法统一。建议构建期写入完整 `YYYYMMDDHHMMSS` 到 `/etc/wrtupdate-version`；页面仍会提示候选，但禁止自动刷写，手动需强制。 |
 | 自动检查不运行 | 确认 `/etc/init.d/wrtupdate` 已启用、`auto_check=1`；首次检查有 30–630 秒随机延迟。 |
 
@@ -403,8 +455,8 @@ node scripts/test-ui.mjs
 覆盖范围：
 
 - `wrtupdate selftest` 与 `node scripts/test-core.mjs` 均覆盖设备归一化、资产匹配、版本提取/比较、校验解析、`filename`/`manifest`/`regex`/`auto`、多候选、设备不匹配拒绝。
-- `scripts/test-core.mjs` 额外覆盖 UCI 解析、版本检测优先级、`require_checksum` 缺失拒绝、跨来源校验冲突、`check_digest` 失败拒绝、版本门禁（不可比较/降级/同版本）、镜像/网页兜底解析与官方示例资产名。
-- `scripts/test-ui.mjs` 用最小 DOM/RPC shim 执行真实 `overview.js`，覆盖渲染、候选与模糊搜索、选择记忆、识别预览、下载进度与倒计时、按钮锁定与失败恢复、系统备份下载、强制刷写门禁及中英文切换。
+- `scripts/test-core.mjs` 额外覆盖 UCI 解析、版本检测优先级、`require_checksum` 缺失拒绝、跨来源校验冲突、`check_digest` 失败拒绝、版本门禁（不可比较/降级/同版本）、镜像模式与回退链、镜像/网页兜底解析与官方示例资产名。
+- `scripts/test-ui.mjs` 用最小 DOM/RPC/UCI shim 执行真实 `overview.js`，覆盖渲染、配置表单读取与 UCI 保存、候选与模糊搜索、选择记忆、识别预览、下载进度与倒计时、按钮锁定与失败恢复、系统备份下载、强制刷写门禁及单条通知行为。
 - 构建仓库中验证：`bash -n scripts/*.sh`、YAML 可解析、禁用命令 grep 为零。
 - 真机 `sysupgrade -T` / 刷写与 LuCI 浏览器交互仍需在设备或 CI 构建后的固件上确认。
 

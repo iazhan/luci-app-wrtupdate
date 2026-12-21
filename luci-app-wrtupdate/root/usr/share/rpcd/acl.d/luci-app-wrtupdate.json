@@ -4,12 +4,14 @@
 		"read": {
 			"ubus": {
 				"luci.wrtupdate": [ "status", "backup" ]
-			}
+			},
+			"uci": [ "wrtupdate" ]
 		},
 		"write": {
 			"ubus": {
 				"luci.wrtupdate": [ "action", "select", "cancel" ]
-			}
+			},
+			"uci": [ "wrtupdate" ]
 		}
 	}
 }
