@@ -22,7 +22,12 @@ const DEFAULT_VERSION_FILE = '/etc/wrtupdate-version';
 const DEFAULT_RELEASE_FILE = '/etc/openwrt_release';
 const DEFAULT_BOARD_NAME_FILE = '/tmp/sysinfo/board_name';
 const DEFAULT_BOARD_JSON = '/etc/board.json';
-const DEFAULT_SYSUPGRADE = '/usr/sbin/sysupgrade';
+const DEFAULT_SYSUPGRADE = '/sbin/sysupgrade';
+const SYSUPGRADE_CANDIDATES = [
+	'/sbin/sysupgrade',
+	'/usr/sbin/sysupgrade',
+	'/usr/libexec/sysupgrade'
+];
 const LOG_MAX_BYTES = 65536;
 
 const DEFAULT_CHECKSUM_FILES = 'sha256sums_pretty.txt sha256sums.txt sha256sums SHA256SUMS';
@@ -48,6 +53,17 @@ function env_or(name, fallback) {
 	return (v != null && length(sprintf('%s', v)) > 0) ? sprintf('%s', v) : fallback;
 }
 
+function resolve_sysupgrade_bin() {
+	let v = getenv('WRTUPDATE_SYSUPGRADE_BIN');
+	if (v != null && length(sprintf('%s', v)) > 0)
+		return sprintf('%s', v);
+	for (let c in SYSUPGRADE_CANDIDATES) {
+		if (stat(c))
+			return c;
+	}
+	return DEFAULT_SYSUPGRADE;
+}
+
 function paths() {
 	return {
 		state_dir: env_or('WRTUPDATE_STATE_DIR', DEFAULT_STATE_DIR),
@@ -56,7 +72,7 @@ function paths() {
 		release_file: env_or('WRTUPDATE_RELEASE_FILE', DEFAULT_RELEASE_FILE),
 		board_name_file: env_or('WRTUPDATE_BOARD_NAME_FILE', DEFAULT_BOARD_NAME_FILE),
 		board_json: env_or('WRTUPDATE_BOARD_JSON', DEFAULT_BOARD_JSON),
-		sysupgrade: env_or('WRTUPDATE_SYSUPGRADE_BIN', DEFAULT_SYSUPGRADE),
+		sysupgrade: resolve_sysupgrade_bin(),
 		selection_file: env_or('WRTUPDATE_SELECTION_FILE', '/etc/wrtupdate-selection.json')
 	};
 }
@@ -3066,6 +3082,11 @@ function cmd_download(p) {
 		return 1;
 	}
 	let ok = download_impl(cfg, p, st, cand, 'download');
+	if (ok) {
+		let vst = load_state(p) || st;
+		vst.selected = cand;
+		ok = verify_impl(cfg, p, vst, 'download');
+	}
 	let fin = load_state(p) || st;
 	fin.task = null;
 	fin.running = false;

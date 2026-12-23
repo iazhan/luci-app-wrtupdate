@@ -299,7 +299,7 @@ function loadUcode() {
 		'asset_template', 'pick_latest_candidate', 'choose_candidate',
 		'build_selection_record', 'load_selection', 'save_selection', 'enrich_manifest_candidate',
 		'mirror_presets', 'mirror_preset_by_id', 'normalize_mirror_mode', 'mirror_source_label',
-		'apply_mirror_template', 'mirror_candidates', 'config_summary'
+		'apply_mirror_template', 'mirror_candidates', 'config_summary', 'resolve_sysupgrade_bin'
 	];
 	src += '\nreturn { ' + exportsList.join(', ') + ' };\n';
 	const factory = new Function('__shim', 'with (__shim) {\n' + src + '\n}');
@@ -614,6 +614,13 @@ const mSummary = api.config_summary({ repo: 'o/r', mirror: 'https://mirror.examp
 eq('config summary mirror mode', mSummary.mirror_mode, 'custom');
 check('config summary provides presets', Array.isArray(mSummary.mirror_presets) && mSummary.mirror_presets.length >= 3);
 eq('mirror source label', api.mirror_source_label('preset:ghproxy'), 'gh-proxy.com');
+const oldSysupgradeEnv = process.env.WRTUPDATE_SYSUPGRADE_BIN;
+process.env.WRTUPDATE_SYSUPGRADE_BIN = '/tmp/fake-sysupgrade';
+eq('sysupgrade env override', api.resolve_sysupgrade_bin(), '/tmp/fake-sysupgrade');
+delete process.env.WRTUPDATE_SYSUPGRADE_BIN;
+check('sysupgrade resolves standard candidates', ['/sbin/sysupgrade', '/usr/sbin/sysupgrade', '/usr/libexec/sysupgrade'].includes(api.resolve_sysupgrade_bin()));
+if (oldSysupgradeEnv != null)
+	process.env.WRTUPDATE_SYSUPGRADE_BIN = oldSysupgradeEnv;
 eq('api endpoint default', api.api_endpoint({ repo: 'o/r' }, '/releases/latest'), 'https://api.github.com/repos/o/r/releases/latest');
 eq('api endpoint GHE repo template', api.api_endpoint({ repo: 'o/r', api_url: 'https://ghe.example/api/v3/{repo}' }, '/releases/latest'), 'https://ghe.example/api/v3/o/r/releases/latest');
 eq('web base from GHE', api.web_base({ api_url: 'https://ghe.example/api/v3' }), 'https://ghe.example');
