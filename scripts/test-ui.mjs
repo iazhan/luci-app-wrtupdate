@@ -535,6 +535,8 @@ async function main() {
 	check('idle unlocked before action', !view.isLocked());
 	view.doAction('check', false);
 	check('action pending locks immediately', view.busy === true && view.isLocked() === true);
+	const actionCall = rpcCalls.filter(c => c.method === 'action').slice(-1)[0];
+	check('action force passed as ubus string', actionCall && actionCall.args[0] === 'check' && actionCall.args[1] === '0');
 	await flush();
 	check('pending remains locked until status changes', view.pendingAction !== null && view.isLocked() === true);
 	const nextStatus = baseStatus();

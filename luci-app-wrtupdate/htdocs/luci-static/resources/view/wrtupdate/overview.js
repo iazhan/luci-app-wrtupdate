@@ -478,9 +478,9 @@ return view.extend({
 			this.rememberAsset(st.selected.name);
 		this.busy = true;
 		this.refreshButtons();
-		callAction(action, force ? true : false).then(function(res) {
+		callAction(action, force ? '1' : '0').then(function(res) {
 			self.busy = false;
-			if (!res || res.result === false) {
+			if (!res || res.result !== true) {
 				self.pendingAction = null;
 				self.notify(fmt('Operation failed: %s', (res && res.error) ? res.error : 'unknown'), 'danger');
 			} else {
