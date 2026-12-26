@@ -256,7 +256,12 @@ function loadUcode() {
 			}
 		},
 		mkdir: (p) => {
-			try { fs.mkdirSync(p, { recursive: true }); return 0; } catch (e) { return null; }
+			try {
+				if (String(p).startsWith('/virtual'))
+					return 0;
+				fs.mkdirSync(p, { recursive: true });
+				return 0;
+			} catch (e) { return null; }
 		},
 		rename: (a, b) => {
 			try {
@@ -299,7 +304,9 @@ function loadUcode() {
 		'asset_template', 'pick_latest_candidate', 'choose_candidate',
 		'build_selection_record', 'load_selection', 'save_selection', 'enrich_manifest_candidate',
 		'mirror_presets', 'mirror_preset_by_id', 'normalize_mirror_mode', 'mirror_source_label',
-		'apply_mirror_template', 'mirror_candidates', 'config_summary', 'resolve_sysupgrade_bin'
+		'apply_mirror_template', 'mirror_candidates', 'config_summary', 'resolve_sysupgrade_bin',
+		'log_msg', 'paths', 'normalize_log_max_bytes', 'make_log_path', 'log_tail',
+		'sysupgrade_reached_stage2', 'build_sysupgrade_args'
 	];
 	src += '\nreturn { ' + exportsList.join(', ') + ' };\n';
 	const factory = new Function('__shim', 'with (__shim) {\n' + src + '\n}');
@@ -621,6 +628,43 @@ delete process.env.WRTUPDATE_SYSUPGRADE_BIN;
 check('sysupgrade resolves standard candidates', ['/sbin/sysupgrade', '/usr/sbin/sysupgrade', '/usr/libexec/sysupgrade'].includes(api.resolve_sysupgrade_bin()));
 if (oldSysupgradeEnv != null)
 	process.env.WRTUPDATE_SYSUPGRADE_BIN = oldSysupgradeEnv;
+
+const oldLogEnv = process.env.WRTUPDATE_LOG_FILE;
+process.env.WRTUPDATE_LOG_FILE = '/virtual/wu-persist.log';
+const persistPaths = api.paths();
+eq('log path env override', api.make_log_path(persistPaths), '/virtual/wu-persist.log');
+for (let i = 0; i < 320; i++)
+	api.log_msg(persistPaths, 'entry-' + i + '-' + 'x'.repeat(480));
+const persisted = files.get('/virtual/wu-persist.log') || '';
+check('persistent log capped at max bytes', persisted.length <= 131072 && persisted.length > 60000);
+check('persistent log keeps latest entry', persisted.includes('entry-319-'));
+check('persistent log trims oldest entries', !persisted.includes('entry-0-'));
+check('persistent log starts on line boundary', /^\[[0-9]{4}-[0-9]{2}-[0-9]{2} /.test(persisted));
+check('log tail returns latest lines', api.log_tail(persistPaths, 3).length === 3 &&
+	api.log_tail(persistPaths, 3)[2].includes('entry-319-'));
+eq('log max bytes default', api.normalize_log_max_bytes(''), 131072);
+eq('log max bytes clamp min', api.normalize_log_max_bytes('100'), 4096);
+eq('log max bytes clamp max', api.normalize_log_max_bytes('9999999'), 1048576);
+eq('log max bytes valid', api.normalize_log_max_bytes('65536'), 65536);
+check('stage2 detected on ubus connection failure exit',
+	api.sysupgrade_reached_stage2('Commencing upgrade. Closing all shell sessions.\nCommand failed: ubus call system sysupgrade (Connection failed)', 246));
+check('stage2 detected on ubus invocation', api.sysupgrade_reached_stage2('ubus call system sysupgrade ...', 1));
+check('stage2 detected on success', api.sysupgrade_reached_stage2('', 0));
+check('stage2 detected on signal exit', api.sysupgrade_reached_stage2('', -15));
+check('stage2 not detected on validation failure', !api.sysupgrade_reached_stage2('Image check failed.', 1));
+const fakePsup = { sysupgrade: '/sbin/sysupgrade', ifdown: '/sbin/ifdown', ifup: '/sbin/ifup' };
+let supArgs = api.build_sysupgrade_args({ keep_config: '1' }, fakePsup, '/tmp/fw.bin', {});
+eq('sysupgrade args default keep', supArgs.args.join('|'), '/sbin/sysupgrade|/tmp/fw.bin');
+check('sysupgrade args keep flag', supArgs.keep === true);
+supArgs = api.build_sysupgrade_args({ keep_config: '1' }, fakePsup, '/tmp/fw.bin', {
+	no_keep: true, skip_unchanged: true, backup_packages: true, force: true
+});
+eq('sysupgrade args optional flags', supArgs.args.join('|'), '/sbin/sysupgrade|-n|-u|-k|--force|/tmp/fw.bin');
+check('sysupgrade args no_keep flag', supArgs.keep === false);
+supArgs = api.build_sysupgrade_args({ keep_config: '0' }, fakePsup, '/tmp/fw.bin', {});
+eq('sysupgrade args config keep_config=0', supArgs.args.join('|'), '/sbin/sysupgrade|-n|/tmp/fw.bin');
+if (oldLogEnv != null)
+	process.env.WRTUPDATE_LOG_FILE = oldLogEnv;
 eq('api endpoint default', api.api_endpoint({ repo: 'o/r' }, '/releases/latest'), 'https://api.github.com/repos/o/r/releases/latest');
 eq('api endpoint GHE repo template', api.api_endpoint({ repo: 'o/r', api_url: 'https://ghe.example/api/v3/{repo}' }, '/releases/latest'), 'https://ghe.example/api/v3/o/r/releases/latest');
 eq('web base from GHE', api.web_base({ api_url: 'https://ghe.example/api/v3' }), 'https://ghe.example');

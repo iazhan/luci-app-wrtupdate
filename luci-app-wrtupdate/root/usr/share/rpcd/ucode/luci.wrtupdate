@@ -93,7 +93,16 @@ function action(req) {
 	ensure_state_dir();
 	let force = req && req.args && req.args.force &&
 		(opt_bool_string(req.args.force) ? true : false);
-	let cmd = '(' + shellquote(WRTUPDATE_BIN) + ' ' + act + (force ? ' --force' : '') +
+	let extra = '';
+	if (act == 'upgrade') {
+		if (req && req.args && req.args.keep != null && !opt_bool_string(req.args.keep))
+			extra += ' --no-keep';
+		if (req && req.args && opt_bool_string(req.args.skip_orig))
+			extra += ' --skip-unchanged';
+		if (req && req.args && opt_bool_string(req.args.backup_pkgs))
+			extra += ' --backup-packages';
+	}
+	let cmd = '(' + shellquote(WRTUPDATE_BIN) + ' ' + act + (force ? ' --force' : '') + extra +
 		' >/dev/null 2>&1 </dev/null &)';
 	try {
 		system(cmd);
@@ -150,7 +159,10 @@ const methods = {
 		}
 	},
 	action: {
-		args: { action: 'action', force: 'force' },
+		args: {
+			action: 'action', force: 'force', keep: 'keep',
+			skip_orig: 'skip_orig', backup_pkgs: 'backup_pkgs'
+		},
 		call: function(req) {
 			return action(req);
 		}

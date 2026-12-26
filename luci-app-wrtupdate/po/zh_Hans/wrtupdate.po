@@ -590,3 +590,60 @@ msgstr "GitHub 直连"
 
 msgid "Custom mirror"
 msgstr "自定义镜像"
+
+msgid "Log Max Bytes"
+msgstr "日志大小上限（字节）"
+
+msgid "Maximum persistent log size in bytes (4096-1048576); oldest lines are trimmed when exceeded"
+msgstr "持久化日志最大字节数（4096-1048576），超出后自动裁剪最旧日志"
+
+msgid "WAN Interface"
+msgstr "WAN 接口"
+
+msgid "WAN interface to release before sysupgrade (default wan)"
+msgstr "升级前要断开的 WAN 接口（默认 wan）"
+
+msgid "Release WAN before upgrade"
+msgstr "升级前释放 WAN"
+
+msgid "Disconnect WAN before flashing so PPPoE/ISP sessions are released cleanly"
+msgstr "刷写前先断开 WAN 接口，优雅释放 PPPoE/运营商会话，避免重启后等待重拨"
+
+msgid "Cancel"
+msgstr "取消"
+
+msgid "Continue"
+msgstr "继续"
+
+msgid "Flash firmware?"
+msgstr "刷写固件？"
+
+msgid "Flashing firmware…"
+msgstr "正在刷写固件…"
+
+msgid "Review the firmware details and click Continue to start flashing. Never power off during flashing."
+msgstr "请确认固件信息无误，点击“继续”开始刷写。刷写过程中切勿断电。"
+
+msgid "No firmware downloaded yet; check, download and verify first"
+msgstr "尚未下载固件，请先检查更新、下载并校验"
+
+msgid "WAN/PPPoE will be disconnected briefly before flashing to release the old session."
+msgstr "刷写前会短暂断开 WAN/PPPoE 以释放旧会话。"
+
+msgid "Keep settings and retain the current configuration"
+msgstr "保留设置并继续使用当前配置"
+
+msgid "Skip from backup files that are equal to those in /rom"
+msgstr "跳过与 /rom 目录下文件相同的文件"
+
+msgid "Include in backup a list of current installed packages at /etc/backup/installed_packages.txt"
+msgstr "将当前安装的包列表备份在 /etc/backup/installed_packages.txt"
+
+msgid "The system is flashing the firmware now. DO NOT POWER OFF THE DEVICE! Wait a few minutes before reconnecting."
+msgstr "系统正在刷写固件，请勿断电！请等待几分钟后重新连接。"
+
+msgid "Advanced Actions"
+msgstr "高级操作"
+
+msgid "More Information"
+msgstr "更多信息"

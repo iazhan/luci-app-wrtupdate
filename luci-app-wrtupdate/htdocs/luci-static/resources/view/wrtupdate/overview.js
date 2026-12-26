@@ -13,7 +13,7 @@ var callStatus = rpc.declare({
 var callAction = rpc.declare({
 	object: 'luci.wrtupdate',
 	method: 'action',
-	params: ['action', 'force']
+	params: ['action', 'force', 'keep', 'skip_orig', 'backup_pkgs']
 });
 
 var callSelect = rpc.declare({
@@ -41,7 +41,7 @@ var PHASE_PERCENT = {
 	verified: 75,
 	precheck: 84,
 	prechecked: 92,
-	applying: 96,
+	applying: 100,
 	applied: 100,
 	error: 100,
 	cancelled: 100
@@ -119,6 +119,8 @@ var ADVANCED_FIELDS = [
 		dynamic: 'mirror_presets'
 	},
 	{ key: 'mirror', label: 'Custom Mirror', desc: 'Custom mirror prefix or template ({url} / {asset}); used by Custom mode or as Auto fallback', full: true },
+	{ key: 'log_max_bytes', label: 'Log Max Bytes', desc: 'Maximum persistent log size in bytes (4096-1048576); oldest lines are trimmed when exceeded' },
+	{ key: 'wan_interface', label: 'WAN Interface', desc: 'WAN interface to release before sysupgrade (default wan)' },
 	{ key: 'proxy', label: 'HTTP Proxy', desc: 'curl proxy URL, e.g. http://127.0.0.1:7890' },
 	{ key: 'api_url', label: 'API URL', desc: 'GitHub Enterprise API base (may contain {repo})' },
 	{ key: 'web_url', label: 'Web URL', desc: 'Optional web fallback base override' },
@@ -132,7 +134,8 @@ var CHECK_FIELDS = [
 	{ key: 'include_prerelease', type: 'checkbox', label: 'Include pre-releases', desc: 'Include prerelease releases when checking updates' },
 	{ key: 'auto_check', type: 'checkbox', label: 'Daily automatic check', desc: 'procd daily check with jitter; never flashes silently' },
 	{ key: 'auto_download', type: 'checkbox', label: 'Auto download after check', desc: 'Download and verify after finding a candidate' },
-	{ key: 'auto_apply', type: 'checkbox', label: 'Auto flash after checks', desc: 'Explicit opt-in; still runs device match, SHA-256 and sysupgrade -T' }
+	{ key: 'auto_apply', type: 'checkbox', label: 'Auto flash after checks', desc: 'Explicit opt-in; still runs device match, SHA-256 and sysupgrade -T' },
+	{ key: 'release_wan_before_upgrade', type: 'checkbox', label: 'Release WAN before upgrade', desc: 'Disconnect WAN before flashing so PPPoE/ISP sessions are released cleanly' }
 ];
 
 var CSS = [
@@ -179,6 +182,17 @@ var CSS = [
 	'.wu-progress-meta{font-size:11.5px;color:var(--wu-muted);margin-top:4px;word-break:break-all;}',
 	'.wu-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:12px;}',
 	'.wu-actions .btn{width:100%;}',
+	'.wu-actions-secondary{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:10px;}',
+	'.wu-actions-secondary .btn{width:100%;}',
+	'.wu-advanced-label{font-size:12px;font-weight:600;margin:14px 0 8px 0;color:var(--wu-text);}',
+	'.wu-subsection-title{margin:14px 0 8px 0;font-size:12px;font-weight:600;color:var(--wu-text);}',
+	'.wu-cand-card{padding:0;}',
+	'.wu-cand-card>summary{padding:12px 14px;cursor:pointer;list-style:none;margin:0;}',
+	'.wu-cand-card>summary::-webkit-details-marker{display:none;}',
+	'.wu-cand-card>summary:after{content:"▾";margin-left:auto;color:var(--wu-muted);font-size:12px;}',
+	'.wu-cand-card[open]>summary:after{content:"▴";}',
+	'.wu-cand-card .wu-card-title{margin:0;width:100%;}',
+	'.wu-cand-body{padding:0 14px 14px;}',
 	'.wu-btn-sm{min-height:26px;padding:3px 10px;font-size:12px;line-height:1.4;}',
 	'.wu-force{display:flex;align-items:center;gap:6px;margin-top:12px;padding-top:10px;border-top:1px solid var(--wu-border);font-size:12px;color:var(--wu-muted);}',
 	'.wu-form-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;}',
@@ -226,7 +240,7 @@ var CSS = [
 	'.wu-preview-table tr:last-child td{border-bottom:none;}',
 	'.wu-preview-table td:first-child{width:38%;color:var(--wu-muted);padding-right:8px;}',
 	'@media(max-width:880px){.wu-top,.wu-settings{grid-template-columns:minmax(0,1fr);}}',
-	'@media(max-width:640px){.wu-form-grid,.wu-checks,.wu-info-grid{grid-template-columns:minmax(0,1fr);}.wu-field.full,.wu-info.full{grid-column:auto;}.wu-panel{padding:12px;}}',
+	'@media(max-width:640px){.wu-form-grid,.wu-checks,.wu-info-grid{grid-template-columns:minmax(0,1fr);}.wu-field.full,.wu-info.full{grid-column:auto;}.wu-panel{padding:12px;}.wu-actions-secondary{grid-template-columns:repeat(2,minmax(0,1fr));}}',
 	'@media(max-width:440px){.wu-actions{grid-template-columns:minmax(0,1fr);}.wu-header{flex-direction:column;}}'
 ].join('\n');
 
@@ -386,6 +400,7 @@ return view.extend({
 	etaBase: null,
 	forceFlag: false,
 	onlyDevice: true,
+	flashModalShown: false,
 	nodes: {},
 	buttons: {},
 	inputs: {},
@@ -451,21 +466,18 @@ return view.extend({
 		saveHistory(this.history);
 	},
 
-	doAction: function(action, force) {
+	doAction: function(action, force, opts) {
 		var self = this;
 		if (this.busy || this.isLocked())
 			return;
-		if (action === 'upgrade' && force && !window.confirm(_('Force flash even though the version may be older or incomparable? Never power off during flashing.')))
+		opts = opts || {};
+		if (action === 'upgrade' && !opts.confirmed) {
+			this.openUpgradeModal();
 			return;
-		var st = this.status || {};
-		if (action === 'upgrade' && !force) {
-			var curSel = st.selected || null;
-			var upMsg = (curSel && curSel.device_match === false) ?
-				_('Selected firmware does not match the detected device. Continue with download, precheck and flash? Never power off during flashing.') :
-				_('Start download, verification, precheck and flash? Never power off during flashing.');
-			if (!window.confirm(upMsg))
-				return;
 		}
+		var st = this.status || {};
+		if (action === 'upgrade')
+			this.flashModalShown = false;
 		this.pendingAction = {
 			action: action,
 			at: Date.now(),
@@ -478,7 +490,10 @@ return view.extend({
 			this.rememberAsset(st.selected.name);
 		this.busy = true;
 		this.refreshButtons();
-		callAction(action, force ? '1' : '0').then(function(res) {
+		var keepArg = action === 'upgrade' ? (opts.no_keep ? '0' : '1') : '';
+		var skipArg = action === 'upgrade' ? (opts.skip_orig ? '1' : '0') : '';
+		var pkgArg = action === 'upgrade' ? (opts.backup_pkgs ? '1' : '0') : '';
+		callAction(action, force ? '1' : '0', keepArg, skipArg, pkgArg).then(function(res) {
 			self.busy = false;
 			if (!res || res.result !== true) {
 				self.pendingAction = null;
@@ -494,6 +509,93 @@ return view.extend({
 			self.notify(fmt('RPC failed: %s', (err && err.message) ? err.message : err), 'danger');
 			self.refreshButtons();
 		});
+	},
+
+	openUpgradeModal: function() {
+		var self = this;
+		if (this.busy || this.isLocked())
+			return;
+		var st = this.status || {};
+		var sel = st.selected || null;
+		var keepCb = E('input', { 'type': 'checkbox' });
+		keepCb.checked = toBool(this.cfgValue('keep_config'));
+		var skipCb = E('input', { 'type': 'checkbox' });
+		var pkgCb = E('input', { 'type': 'checkbox' });
+		var lines = [];
+		if (sel) {
+			lines.push(E('li', {}, [ _('Target Asset') + ': ' + String(sel.name || '-') ]));
+			lines.push(E('li', {}, [ _('Candidate Version') + ': ' + String(sel.version || st.latest_version || '-') ]));
+			lines.push(E('li', {}, [ _('Size') + ': ' + fmtBytes(sel.size) ]));
+			if (sel.sha256)
+				lines.push(E('li', {}, [ 'SHA-256: ' + String(sel.sha256) ]));
+			if (sel.device_match === false)
+				lines.push(E('li', {}, [ _('Selected firmware does not match the detected device; manual selection, sysupgrade -T precheck still required.') ]));
+		} else {
+			lines.push(E('li', {}, [ _('No firmware downloaded yet; check, download and verify first') ]));
+		}
+		var body = [
+			E('p', {}, [ _('Review the firmware details and click Continue to start flashing. Never power off during flashing.') ]),
+			E('ul', {}, lines)
+		];
+		if (this.forceFlag)
+			body.push(E('p', { 'class': 'alert-message danger' }, [ _('Force flash even though the version may be older or incomparable? Never power off during flashing.') ]));
+		if (toBool(this.cfgValue('release_wan_before_upgrade')))
+			body.push(E('p', { 'class': 'alert-message' }, [ _('WAN/PPPoE will be disconnected briefly before flashing to release the old session.') ]));
+		body.push(E('p', {}, E('label', { 'class': 'btn' }, [
+			keepCb, ' ', _('Keep settings and retain the current configuration')
+		])));
+		body.push(E('p', {}, E('label', { 'class': 'btn' }, [
+			skipCb, ' ', _('Skip from backup files that are equal to those in /rom')
+		])));
+		body.push(E('p', {}, E('label', { 'class': 'btn' }, [
+			pkgCb, ' ', _('Include in backup a list of current installed packages at /etc/backup/installed_packages.txt')
+		])));
+		body.push(E('div', { 'class': 'right' }, [
+			E('button', {
+				'class': 'btn',
+				'type': 'button',
+				'click': function() { if (ui && typeof ui.hideModal === 'function') ui.hideModal(); }
+			}, [ _('Cancel') ]),
+			' ',
+			E('button', {
+				'class': 'btn cbi-button-action important',
+				'type': 'button',
+				'click': function() {
+					if (ui && typeof ui.hideModal === 'function') ui.hideModal();
+					self.doAction('upgrade', self.forceFlag, {
+						confirmed: true,
+						no_keep: !keepCb.checked,
+						skip_orig: skipCb.checked,
+						backup_pkgs: pkgCb.checked
+					});
+				}
+			}, [ _('Continue') ])
+		]));
+		if (ui && typeof ui.showModal === 'function') {
+			ui.showModal(_('Flash firmware?'), body);
+		} else if (window.confirm(_('Review the firmware details and click Continue to start flashing. Never power off during flashing.'))) {
+			this.doAction('upgrade', this.forceFlag, {
+				confirmed: true,
+				no_keep: !keepCb.checked,
+				skip_orig: skipCb.checked,
+				backup_pkgs: pkgCb.checked
+			});
+		}
+	},
+
+	showFlashingModal: function() {
+		if (this.flashModalShown)
+			return;
+		this.flashModalShown = true;
+		var msg = _('The system is flashing the firmware now. DO NOT POWER OFF THE DEVICE! Wait a few minutes before reconnecting.');
+		if (ui && typeof ui.showModal === 'function')
+			ui.showModal(_('Flashing firmware…'), [
+				E('p', {}, [ E('span', { 'class': 'spinning' }, [ msg ]) ])
+			]);
+		else
+			this.notify(msg, 'info');
+		if (ui && typeof ui.awaitReconnect === 'function')
+			ui.awaitReconnect(window.location.host);
 	},
 
 	doSelect: function(asset) {
@@ -912,12 +1014,24 @@ return view.extend({
 
 		this.nodes.statusBanner = E('div', {});
 		this.nodes.statusInfo = E('div', { 'class': 'wu-info-grid' });
+		this.nodes.statusDetails = E('div', { 'class': 'wu-info-grid' });
 		this.nodes.statusNotes = E('div', {});
 		this.nodes.phaseLabel = E('span', {}, [ _('Progress') ]);
 		this.nodes.phasePct = E('span', {}, [ '0%' ]);
 		this.nodes.barFill = E('div', { 'style': 'width:0%;' });
 		this.nodes.clock = E('div', { 'class': 'wu-clock' });
 		this.nodes.progressMeta = E('div', { 'class': 'wu-progress-meta' });
+		this.nodes.progressBox = E('div', { 'class': 'wu-progress', 'style': 'display:none;' }, [
+			E('div', { 'class': 'wu-progress-head' }, [
+				this.nodes.phaseLabel,
+				this.nodes.phasePct
+			]),
+			E('div', { 'class': 'wu-bar' }, [
+				this.nodes.barFill
+			]),
+			this.nodes.clock,
+			this.nodes.progressMeta
+		]);
 		this.nodes.candidates = E('div', {});
 		this.nodes.candCount = E('span', { 'class': 'wu-badge' }, [ '-' ]);
 		this.nodes.preview = E('div', {});
@@ -979,34 +1093,29 @@ return view.extend({
 		var statusCard = E('section', { 'class': 'wu-card' }, [
 			E('h3', { 'class': 'wu-card-title' }, [ _('System and Release Status') ]),
 			this.nodes.statusInfo,
-			this.nodes.statusNotes
-		]);
-
-		var actionsCard = E('section', { 'class': 'wu-card' }, [
-			E('h3', { 'class': 'wu-card-title' }, [ _('Upgrade Actions') ]),
-			E('div', { 'class': 'wu-progress' }, [
-				E('div', { 'class': 'wu-progress-head' }, [
-					this.nodes.phaseLabel,
-					this.nodes.phasePct
-				]),
-				E('div', { 'class': 'wu-bar' }, [
-					this.nodes.barFill
-				]),
-				this.nodes.clock,
-				this.nodes.progressMeta
-			]),
+			this.nodes.statusNotes,
+			this.nodes.progressBox,
 			E('div', { 'class': 'wu-actions' }, [
 				this.buttons.check,
-				this.buttons.preview,
-				this.buttons.download,
-				this.buttons.verify,
-				this.buttons.upgrade,
-				this.buttons.cancel,
-				this.buttons.backup
+				this.buttons.upgrade
 			]),
-			E('label', { 'class': 'wu-force' }, [
-				this.forceCb,
-				E('span', {}, [ _('Allow forced flash or downgrade (manual upgrades only; automatic tasks never force)') ])
+			E('details', { 'class': 'wu-details' }, [
+				E('summary', {}, [ _('Advanced Actions') ]),
+				E('div', { 'class': 'wu-actions-secondary' }, [
+					this.buttons.preview,
+					this.buttons.download,
+					this.buttons.verify,
+					this.buttons.backup,
+					this.buttons.cancel
+				]),
+				E('label', { 'class': 'wu-force' }, [
+					this.forceCb,
+					E('span', {}, [ _('Allow forced flash or downgrade (manual upgrades only; automatic tasks never force)') ])
+				]),
+				E('div', { 'class': 'wu-advanced-label' }, [ _('More Information') ]),
+				this.nodes.statusDetails,
+				E('h4', { 'class': 'wu-subsection-title' }, [ _('Detection Preview') ]),
+				this.nodes.preview
 			])
 		]);
 
@@ -1028,27 +1137,25 @@ return view.extend({
 			])
 		]);
 
-		var candidatesCard = E('section', { 'class': 'wu-card' }, [
-			E('h3', { 'class': 'wu-card-title' }, [
+		this.nodes.candidatesCard = E('details', { 'class': 'wu-card wu-cand-card' }, [
+			E('summary', { 'class': 'wu-card-title' }, [
 				_('Candidates'),
 				this.nodes.candCount
 			]),
-			E('div', { 'class': 'wu-search-row' }, [
-				this.searchInput,
-				this.mkBtn(_('Clear'), 'soft small', function() {
-					self.searchInput.value = '';
-					self.search = '';
-					self.refreshCandidates();
-				})
-			]),
-			E('div', { 'class': 'wu-filter-row' }, [ onlyDeviceWrap ]),
-			this.nodes.candidates
+			E('div', { 'class': 'wu-cand-body' }, [
+				E('div', { 'class': 'wu-search-row' }, [
+					this.searchInput,
+					this.mkBtn(_('Clear'), 'soft small', function() {
+						self.searchInput.value = '';
+						self.search = '';
+						self.refreshCandidates();
+					})
+				]),
+				E('div', { 'class': 'wu-filter-row' }, [ onlyDeviceWrap ]),
+				this.nodes.candidates
+			])
 		]);
-
-		var previewCard = E('section', { 'class': 'wu-card' }, [
-			E('h3', { 'class': 'wu-card-title' }, [ _('Detection Preview') ]),
-			this.nodes.preview
-		]);
+		var candidatesCard = this.nodes.candidatesCard;
 
 		var logCard = E('section', { 'class': 'wu-card' }, [
 			E('h3', { 'class': 'wu-card-title' }, [ _('Live Log') ]),
@@ -1080,9 +1187,8 @@ return view.extend({
 			'style': this.tab === 'status' ? 'display:block;' : 'display:none;'
 		}, [
 			this.nodes.statusBanner,
-			E('div', { 'class': 'wu-top' }, [ statusCard, actionsCard ]),
-			candidatesCard,
-			previewCard
+			statusCard,
+			candidatesCard
 		]);
 		var settingsPanel = E('div', {
 			'class': 'wu-tabpanel' + (this.tab === 'settings' ? ' active' : ''),
@@ -1128,6 +1234,7 @@ return view.extend({
 			this.rememberAsset(this.status.selected.name);
 		this.forceFlag = false;
 		this.onlyDevice = this.defaultOnlyDevice();
+		this.flashModalShown = false;
 		this.busy = false;
 		this.saving = false;
 		this.pendingAction = null;
@@ -1253,10 +1360,12 @@ return view.extend({
 		this.nodes.statusInfo.appendChild(infoTile(_('Device ID'), dev.primary || dev.board_name || '-'));
 		this.nodes.statusInfo.appendChild(infoTile(_('Current Version'), (st.current_version || '-') + (st.current_version_source ? ' (' + st.current_version_source + ')' : '')));
 		this.nodes.statusInfo.appendChild(infoTile(_('Candidate Version'), st.latest_version || rel.tag || '-'));
-		this.nodes.statusInfo.appendChild(infoTile(_('Published At'), rel.published_at || '-'));
-		this.nodes.statusInfo.appendChild(infoTile(_('Checksum Source'), sel ? (this.checksumText(sel) + (sel.sha256 ? ' / ' + String(sel.sha256).substring(0, 16) + '...' : '')) : '-'));
 		this.nodes.statusInfo.appendChild(infoTile(_('Last Check'), st.last_check_text || fmtTime(st.last_check)));
-		this.nodes.statusInfo.appendChild(infoTile(_('Target Asset'), sel ? sel.name : '-', true));
+
+		clearNode(this.nodes.statusDetails);
+		this.nodes.statusDetails.appendChild(infoTile(_('Published At'), rel.published_at || '-'));
+		this.nodes.statusDetails.appendChild(infoTile(_('Checksum Source'), sel ? (this.checksumText(sel) + (sel.sha256 ? ' / ' + String(sel.sha256).substring(0, 16) + '...' : '')) : '-'));
+		this.nodes.statusDetails.appendChild(infoTile(_('Target Asset'), sel ? sel.name : '-', true));
 
 		clearNode(this.nodes.statusNotes);
 		var notes = st.notes || rel.notes || rel.body || '';
@@ -1291,6 +1400,15 @@ return view.extend({
 			barNode.style.width = pct + '%';
 
 		clearNode(this.nodes.progressMeta);
+		if (this.nodes.progressBox) {
+			var showProgress = !!st.running || !!st.download ||
+				phase === 'checking' || phase === 'downloading' || phase === 'downloaded' ||
+				phase === 'verifying' || phase === 'verified' || phase === 'precheck' ||
+				phase === 'prechecked' || phase === 'applying' || phase === 'applied';
+			this.nodes.progressBox.style.display = showProgress ? '' : 'none';
+		}
+		if (phase === 'applying' || phase === 'applied')
+			this.showFlashingModal();
 		if (st.download) {
 			var recv = Number(st.download.received || 0);
 			var rate = Number(st.download.rate_bps || 0);
@@ -1325,6 +1443,8 @@ return view.extend({
 		}
 		if (this.nodes.onlyDeviceName)
 			this.nodes.onlyDeviceName.textContent = canFilter ? (dev.primary || dev.board_name || '') : _('not detected');
+		if (this.nodes.candidatesCard && (st.needs_selection || st.version_reason === 'no_device_match_candidates'))
+			this.nodes.candidatesCard.open = true;
 		var query = this.searchInput ? (this.searchInput.value || '') : '';
 		this.search = query;
 		var filtered = [];

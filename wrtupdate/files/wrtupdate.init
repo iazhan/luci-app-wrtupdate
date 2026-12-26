@@ -7,8 +7,16 @@ STOP=10
 USE_PROCD=1
 
 PROG=/usr/sbin/wrtupdate
+LOG_FILE=/etc/wrtupdate.log
+
+ensure_log_keep() {
+	local conf=/etc/sysupgrade.conf
+	[ -f "$conf" ] || touch "$conf"
+	grep -qxF "$LOG_FILE" "$conf" 2>/dev/null || printf '%s\n' "$LOG_FILE" >> "$conf"
+}
 
 start_service() {
+	ensure_log_keep
 	procd_open_instance
 	procd_set_param command "$PROG" daemon
 	procd_set_param respawn 3600 5 0

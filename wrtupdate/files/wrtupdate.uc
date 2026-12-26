@@ -28,7 +28,10 @@ const SYSUPGRADE_CANDIDATES = [
 	'/usr/sbin/sysupgrade',
 	'/usr/libexec/sysupgrade'
 ];
-const LOG_MAX_BYTES = 65536;
+let LOG_MAX_BYTES = 131072;
+const LOG_MAX_BYTES_DEFAULT = 131072;
+const LOG_MAX_BYTES_MIN = 4096;
+const LOG_MAX_BYTES_MAX = 1048576;
 
 const DEFAULT_CHECKSUM_FILES = 'sha256sums_pretty.txt sha256sums.txt sha256sums SHA256SUMS';
 const MIRROR_PRESETS = [
@@ -73,7 +76,10 @@ function paths() {
 		board_name_file: env_or('WRTUPDATE_BOARD_NAME_FILE', DEFAULT_BOARD_NAME_FILE),
 		board_json: env_or('WRTUPDATE_BOARD_JSON', DEFAULT_BOARD_JSON),
 		sysupgrade: resolve_sysupgrade_bin(),
-		selection_file: env_or('WRTUPDATE_SELECTION_FILE', '/etc/wrtupdate-selection.json')
+		selection_file: env_or('WRTUPDATE_SELECTION_FILE', '/etc/wrtupdate-selection.json'),
+		log_file: env_or('WRTUPDATE_LOG_FILE', '/etc/wrtupdate.log'),
+		ifdown: env_or('WRTUPDATE_IFDOWN_BIN', '/sbin/ifdown'),
+		ifup: env_or('WRTUPDATE_IFUP_BIN', '/sbin/ifup')
 	};
 }
 
@@ -134,18 +140,41 @@ function format_time(epoch) {
 }
 
 function make_log_path(p) {
-	return p.state_dir + '/task.log';
+	return p.log_file;
+}
+
+function normalize_log_max_bytes(v) {
+	let s = trim(sprintf('%s', v == null ? '' : v));
+	if (!length(s))
+		return LOG_MAX_BYTES_DEFAULT;
+	let n = int(s);
+	if (n <= 0)
+		return LOG_MAX_BYTES_DEFAULT;
+	if (n < LOG_MAX_BYTES_MIN)
+		return LOG_MAX_BYTES_MIN;
+	if (n > LOG_MAX_BYTES_MAX)
+		return LOG_MAX_BYTES_MAX;
+	return n;
 }
 
 function log_msg(p, msg) {
 	let line = sprintf('[%s] %s', format_time(time()), sprintf('%s', msg));
 	warn(line, '\n');
 	let lp = make_log_path(p);
-	ensure_dir(p.state_dir);
+	if (!length(lp))
+		return;
+	ensure_dir(dirname(lp));
 	let old = readfile(lp) || '';
 	old += line + '\n';
-	if (length(old) > LOG_MAX_BYTES)
-		old = substr(old, length(old) - LOG_MAX_BYTES);
+	if (length(old) > LOG_MAX_BYTES) {
+		let cut = length(old) - LOG_MAX_BYTES;
+		let rest = substr(old, cut, length(old) - cut);
+		let nl = index(rest, '\n');
+		if (nl >= 0 && nl + 1 < length(rest))
+			old = substr(rest, nl + 1, length(rest) - nl - 1);
+		else
+			old = rest;
+	}
 	writefile(lp, old);
 }
 
@@ -153,12 +182,15 @@ function tail_lines(text, count) {
 	if (!text)
 		return [];
 	let lines = split(replace(text, /\r\n?/g, '\n'), '\n');
-	let out = [];
-	let start = length(lines) > count ? length(lines) - count : 0;
-	for (let i = start; i < length(lines); i++) {
+	let want = count || 120;
+	let rev = [];
+	for (let i = length(lines) - 1; i >= 0 && length(rev) < want; i--) {
 		if (length(lines[i]) > 0)
-			push(out, lines[i]);
+			push(rev, lines[i]);
 	}
+	let out = [];
+	for (let j = length(rev) - 1; j >= 0; j--)
+		push(out, rev[j]);
 	return out;
 }
 
@@ -389,6 +421,9 @@ function config_defaults() {
 		mirror_mode: '',
 		mirror_preset: '',
 		mirror: '',
+		log_max_bytes: '131072',
+		release_wan_before_upgrade: '1',
+		wan_interface: 'wan',
 		proxy: '',
 		api_url: '',
 		web_url: '',
@@ -461,6 +496,8 @@ function load_config(p) {
 			cfg[k] = sprintf('%s', v);
 	}
 	cfg.mirror_mode = normalize_mirror_mode(cfg);
+	LOG_MAX_BYTES = normalize_log_max_bytes(cfg.log_max_bytes);
+	cfg.log_max_bytes = sprintf('%d', LOG_MAX_BYTES);
 	return cfg;
 }
 
@@ -486,6 +523,9 @@ function config_summary(cfg) {
 		mirror_preset: trim(sprintf('%s', cfg.mirror_preset || '')),
 		mirror: cfg.mirror || '',
 		mirror_presets: mirror_presets(),
+		log_max_bytes: normalize_log_max_bytes(cfg.log_max_bytes),
+		release_wan_before_upgrade: opt_bool(cfg.release_wan_before_upgrade, true),
+		wan_interface: trim(sprintf('%s', cfg.wan_interface || 'wan')) || 'wan',
 		proxy: cfg.proxy || '',
 		api_url: cfg.api_url || '',
 		web_url: cfg.web_url || '',
@@ -2778,7 +2818,63 @@ function precheck_impl(cfg, p, state, task) {
 	return true;
 }
 
-function apply_impl(cfg, p, state, task) {
+function release_wan_for_upgrade(cfg, p) {
+	if (!opt_bool(cfg.release_wan_before_upgrade, true))
+		return '';
+	let iface = trim(sprintf('%s', cfg.wan_interface || 'wan'));
+	if (!length(iface))
+		return '';
+	let r = run_argv([p.ifdown, iface]);
+	let out = trim(sprintf('%s', r.output || ''));
+	if (r.code != 0) {
+		log_msg(p, sprintf('升级前断开 WAN 接口 %s 失败（退出码 %d）：%s', iface, r.code, substr(out, 0, 300)));
+		return '';
+	}
+	log_msg(p, sprintf('升级前已断开 WAN 接口 %s，等待释放 PPPoE 会话', iface));
+	if (length(out))
+		log_msg(p, 'ifdown: ' + substr(out, 0, 300));
+	sleep(4000);
+	return iface;
+}
+
+function restore_wan_after_failed_upgrade(p, iface) {
+	if (!length(iface))
+		return;
+	let r = run_argv([p.ifup, iface]);
+	log_msg(p, sprintf('sysupgrade 未进入写入阶段，已尝试重新拉起 WAN 接口 %s（退出码 %d）', iface, r.code));
+}
+
+function sysupgrade_reached_stage2(output, code) {
+	let out = sprintf('%s', output || '');
+	if (code == 0 || code < 0)
+		return true;
+	if (index(out, 'Commencing upgrade') >= 0)
+		return true;
+	if (index(out, 'ubus call system sysupgrade') >= 0)
+		return true;
+	return false;
+}
+
+function build_sysupgrade_args(cfg, p, ipath, opts) {
+	opts = opts || {};
+	let args = [p.sysupgrade];
+	let keep = opt_bool(cfg.keep_config, true);
+	if (opts.no_keep)
+		keep = false;
+	if (!keep)
+		push(args, '-n');
+	if (opts.skip_unchanged)
+		push(args, '-u');
+	if (opts.backup_packages)
+		push(args, '-k');
+	if (opts.force)
+		push(args, '--force');
+	push(args, ipath);
+	return { args: args, keep: keep };
+}
+
+function apply_impl(cfg, p, state, task, opts) {
+	opts = opts || {};
 	let cand = state.selected;
 	if (!cand) {
 		fail_task(p, state, '尚未选择候选固件', null);
@@ -2790,16 +2886,13 @@ function apply_impl(cfg, p, state, task) {
 		return false;
 	}
 
-	let args = [p.sysupgrade];
-	let keep = opt_bool(cfg.keep_config, true);
-	if (!keep) {
-		if (!keep_config_supported(p)) {
-			fail_task(p, state, '当前固件的 sysupgrade 不支持 -n（不保留配置），已拒绝刷写', cand.name);
-			return false;
-		}
-		push(args, '-n');
+	let plan = build_sysupgrade_args(cfg, p, ipath, opts);
+	let args = plan.args;
+	let keep = plan.keep;
+	if (!keep && !keep_config_supported(p)) {
+		fail_task(p, state, '当前固件的 sysupgrade 不支持 -n（不保留配置），已拒绝刷写', cand.name);
+		return false;
 	}
-	push(args, ipath);
 
 	state.phase = 'applying';
 	state.phase_started_at = time();
@@ -2808,33 +2901,27 @@ function apply_impl(cfg, p, state, task) {
 	state.error = null;
 	save_state(p, state);
 	log_msg(p, '开始执行 sysupgrade' + (keep ? '（保留配置）' : '（不保留配置）'));
+	let released_wan = release_wan_for_upgrade(cfg, p);
 
 	let r = run_argv(args);
-	if (length(r.output))
-		log_msg(p, 'sysupgrade: ' + substr(trim(r.output), 0, 1500));
-	if (r.code < 0) {
+	let out = sprintf('%s', r.output || '');
+	if (length(trim(out)))
+		log_msg(p, 'sysupgrade: ' + substr(trim(out), 0, 1500));
+	if (sysupgrade_reached_stage2(out, r.code)) {
+		if (r.code != 0)
+			log_msg(p, sprintf('sysupgrade 已进入后台写入阶段（返回码 %d，按正常重启流程处理，不清理已下载镜像）', r.code));
 		state.phase = 'applied';
 		state.phase_started_at = time();
 		state.applied_at = time();
 		state.running = false;
 		state.log_tail = log_tail(p, 120);
 		save_state(p, state);
-		log_msg(p, sprintf('sysupgrade 进程被信号 %d 终止，通常表示已进入重启流程', -r.code));
+		log_msg(p, 'sysupgrade 已触发，系统即将重启');
 		return true;
 	}
-	if (r.code != 0) {
-		fail_task(p, state, sprintf('sysupgrade 执行失败（退出码 %d）', r.code), cand.name);
-		return false;
-	}
-	state.phase = 'applied';
-	state.phase_started_at = time();
-	state.applied_at = time();
-	state.running = false;
-	state.last_error = null;
-	state.log_tail = log_tail(p, 120);
-	save_state(p, state);
-	log_msg(p, 'sysupgrade 已执行并返回成功，系统即将重启');
-	return true;
+	restore_wan_after_failed_upgrade(p, released_wan);
+	fail_task(p, state, sprintf('sysupgrade 执行失败（退出码 %d）', r.code), cand.name);
+	return false;
 }
 
 function check_version_gate(cfg, state, force) {
@@ -2919,7 +3006,7 @@ function upgrade_impl(cfg, p, state, opts) {
 	if (!precheck_impl(cfg, p, state, task))
 		return false;
 	state = load_state(p) || state;
-	return apply_impl(cfg, p, state, task);
+	return apply_impl(cfg, p, state, task, opts);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -3493,7 +3580,7 @@ function selftest() {
 /* ------------------------------------------------------------------------- */
 
 function usage() {
-	printf('Usage: wrtupdate <status|check|preview|download|verify|upgrade|select <asset>|cancel|backup|daemon|selftest> [--force] [--base64] [--output FILE]\n');
+	printf('Usage: wrtupdate <status|check|preview|download|verify|upgrade|select <asset>|cancel|backup|daemon|selftest> [--force] [--no-keep] [--skip-unchanged] [--backup-packages] [--base64] [--output FILE]\n');
 }
 
 function main(argv) {
@@ -3501,12 +3588,21 @@ function main(argv) {
 	let cmd = length(args) ? sprintf('%s', args[0]) : '';
 	let p = paths();
 	let force = false;
+	let no_keep = false;
+	let skip_unchanged = false;
+	let backup_packages = false;
 	let base64 = false;
 	let output = '';
 	let rest = [];
 	for (let i = 1; i < length(args); i++) {
 		if (args[i] == '--force') {
 			force = true;
+		} else if (args[i] == '--no-keep') {
+			no_keep = true;
+		} else if (args[i] == '--skip-unchanged') {
+			skip_unchanged = true;
+		} else if (args[i] == '--backup-packages') {
+			backup_packages = true;
 		} else if (args[i] == '--base64') {
 			base64 = true;
 		} else if (args[i] == '--output' && i + 1 < length(args)) {
@@ -3535,7 +3631,12 @@ function main(argv) {
 	case 'verify':
 		return cmd_verify(p);
 	case 'upgrade':
-		return cmd_upgrade(p, { force: force });
+		return cmd_upgrade(p, {
+			force: force,
+			no_keep: no_keep,
+			skip_unchanged: skip_unchanged,
+			backup_packages: backup_packages
+		});
 	case 'select':
 		return cmd_select(p, rest);
 	case 'cancel':

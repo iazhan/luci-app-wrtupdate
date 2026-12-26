@@ -167,6 +167,7 @@ const localStorage = {
 
 const mockWindow = {
 	localStorage,
+	location: { host: 'router.lan' },
 	confirm: () => true,
 	atob: (s) => Buffer.from(s, 'base64').toString('binary'),
 	btoa: (s) => Buffer.from(s, 'binary').toString('base64'),
@@ -231,12 +232,38 @@ const rpc = {
 	}
 };
 const poll = { add: (fn, interval) => { pollAdds.push({ fn, interval }); } };
+const modals = [];
+let hideModalCalls = 0;
+let awaitReconnectCalls = 0;
 const ui = {
 	changes: {
 		setIndicator: () => {}
 	},
-	addNotification: (_node, _content, type) => { notifications.push(type || 'info'); }
+	addNotification: (_node, _content, type) => { notifications.push(type || 'info'); },
+	showModal: (title, children) => {
+		const wrap = new MockNode('div');
+		for (const c of (Array.isArray(children) ? children : [children]))
+			addUiChild(wrap, c);
+		modals.push({ title, wrap });
+		return wrap;
+	},
+	hideModal: () => { hideModalCalls++; },
+	awaitReconnect: () => { awaitReconnectCalls++; }
 };
+function addUiChild(parent, c) {
+	if (c == null || c === false)
+		return;
+	if (Array.isArray(c)) {
+		for (const x of c)
+			addUiChild(parent, x);
+	} else if (c instanceof MockNode) {
+		parent.appendChild(c);
+	} else {
+		const t = new MockNode('#text');
+		t._text = String(c);
+		parent.appendChild(t);
+	}
+}
 
 async function loadView() {
 	let src = fs.readFileSync(VIEW_PATH, 'utf8');
@@ -298,6 +325,7 @@ function baseStatus() {
 			require_checksum: true, include_prerelease: false, auto_check: true,
 			auto_download: false, auto_apply: false, keep_config: true,
 			allow_downgrade: false, mirror_mode: 'direct', mirror_preset: '', mirror: '',
+			log_max_bytes: 131072, release_wan_before_upgrade: true, wan_interface: 'wan',
 			mirror_presets: [
 				{ id: 'ghproxy', label: 'gh-proxy.com', template: 'https://gh-proxy.com/{url}' },
 				{ id: 'ghfast', label: 'ghfast.top', template: 'https://ghfast.top/{url}' }
@@ -332,8 +360,13 @@ async function main() {
 	check('no in-page language switcher', !root.querySelectorAll('select').slice(0, 1).some(() => false) &&
 		!Object.prototype.hasOwnProperty.call(view, 'langSelect'));
 	check('status banner shows update', textOf(view.nodes.statusBanner).includes('New version available: 20261217153209'));
-	check('status info shows device and asset', textOf(view.nodes.statusInfo).includes('youhua_pt1500_h01_2p5g') &&
-		textOf(view.nodes.statusInfo).includes(ASSET_A));
+	check('main status info shows device and versions', textOf(view.nodes.statusInfo).includes('youhua_pt1500_h01_2p5g') &&
+		textOf(view.nodes.statusInfo).includes('Current Version') &&
+		!textOf(view.nodes.statusInfo).includes(ASSET_A));
+	check('diagnostic details contain asset', textOf(view.nodes.statusDetails).includes(ASSET_A));
+	check('candidates collapsed by default', view.nodes.candidatesCard != null &&
+		view.nodes.candidatesCard.open !== true);
+	check('progress hidden while idle', view.nodes.progressBox.style.display === 'none');
 	check('release notes rendered', textOf(view.nodes.statusNotes).includes('Release notes'));
 	check('config form populated from uci', view.inputs.repo.value === 'iazhan/RTL9617C-WRT' &&
 		view.inputs.device.value === 'youhua_pt1500_h01_2p5g' &&
@@ -342,6 +375,12 @@ async function main() {
 		view.inputs.keep_config.checked === true &&
 		view.inputs.auto_apply.checked === false);
 	check('advanced fields present', view.inputs.mirror != null && view.inputs.token_file != null);
+	check('log max bytes field populated', view.inputs.log_max_bytes != null &&
+		String(view.inputs.log_max_bytes.value) === '131072');
+	check('wan release settings populated', view.inputs.wan_interface != null &&
+		String(view.inputs.wan_interface.value) === 'wan' &&
+		view.inputs.release_wan_before_upgrade != null &&
+		view.inputs.release_wan_before_upgrade.checked === true);
 	check('mirror settings fields present', view.inputs.mirror_mode != null &&
 		view.inputs.mirror_preset != null && view.inputs.mirror_mode.value === 'direct');
 	check('mirror fields hidden for direct mode', view.fieldWraps.mirror_preset.style.display === 'none' &&
@@ -402,7 +441,10 @@ async function main() {
 	check('uci set called for edited fields', uciData.wrtupdate.main.repo === 'owner/newrepo' &&
 		uciData.wrtupdate.main.auto_apply === '1' &&
 		uciData.wrtupdate.main.mirror === 'https://mirror.example/' &&
-		uciData.wrtupdate.main.mirror_mode === 'direct');
+		uciData.wrtupdate.main.mirror_mode === 'direct' &&
+		uciData.wrtupdate.main.log_max_bytes === '131072' &&
+		uciData.wrtupdate.main.release_wan_before_upgrade === '1' &&
+		uciData.wrtupdate.main.wan_interface === 'wan');
 	check('uci save and apply called', mutations.save === 1 && mutations.apply === 1);
 	check('save notification shown once', notifications.length === notifyBefore + 1 &&
 		notifications[notifications.length - 1] === 'info');
@@ -486,7 +528,8 @@ async function main() {
 		view.buttons.upgrade.disabled && view.buttons.saveConfig.disabled);
 	check('running enables cancel', view.buttons.cancel.disabled === false);
 	check('progress shows 50 percent', view.nodes.phasePct.textContent === '50%' &&
-		String(view.nodes.barFill.style.width).includes('50%'));
+		String(view.nodes.barFill.style.width).includes('50%') &&
+		view.nodes.progressBox.style.display === '');
 	check('progress meta shows received and rate',
 		textOf(view.nodes.progressMeta).includes('Size: 1000 B') &&
 		textOf(view.nodes.progressMeta).includes('500 B / 100 B/s'));
@@ -559,16 +602,50 @@ async function main() {
 	view.forceCb.dispatch('change', { target: view.forceCb });
 	check('force enables manual upgrade', view.buttons.upgrade.disabled === false);
 
-	// Confirmation cancellation prevents RPC
-	const confirmCalls = [];
-	const oldConfirm = mockWindow.confirm;
-	mockWindow.confirm = (msg) => { confirmCalls.push(msg); return false; };
+	// Confirmation modal and flashing wait modal
+	modals.length = 0;
+	hideModalCalls = 0;
+	awaitReconnectCalls = 0;
 	rpcResponses.action = { result: true };
 	const actionsBefore = rpcCalls.filter(c => c.method === 'action').length;
 	view.doAction('upgrade', true);
-	check('upgrade asks confirmation', confirmCalls.length === 1);
-	check('cancelled confirmation does not call RPC', rpcCalls.filter(c => c.method === 'action').length === actionsBefore);
-	mockWindow.confirm = oldConfirm;
+	check('upgrade opens LuCI confirmation modal', modals.length === 1 && modals[0].title === 'Flash firmware?');
+	check('confirmation modal shows firmware details', textOf(modals[0].wrap).includes(ASSET_A) &&
+		textOf(modals[0].wrap).includes('SHA-256') &&
+		textOf(modals[0].wrap).includes('Keep settings and retain the current configuration'));
+	const cancelBtns = findButtons(modals[0].wrap, 'Cancel');
+	check('confirmation modal has Cancel and Continue', cancelBtns.length === 1 &&
+		findButtons(modals[0].wrap, 'Continue').length === 1);
+	cancelBtns[0].click();
+	check('cancelled confirmation closes modal without RPC', hideModalCalls >= 1 &&
+		rpcCalls.filter(c => c.method === 'action').length === actionsBefore);
+
+	view.doAction('upgrade', true);
+	const upModal = modals[modals.length - 1];
+	const modalInputs = upModal.wrap.querySelectorAll('input');
+	check('upgrade modal exposes three flash options', modalInputs.length === 3 && modalInputs[0].checked === true);
+	modalInputs[1].checked = true;
+	modalInputs[2].checked = true;
+	const continueBtn = findButtons(upModal.wrap, 'Continue')[0];
+	continueBtn.click();
+	await flush();
+	const upAction = rpcCalls.filter(c => c.method === 'action').slice(-1)[0];
+	check('upgrade RPC passes flash options', upAction && upAction.args[0] === 'upgrade' &&
+		upAction.args[1] === '1' && upAction.args[2] === '1' &&
+		upAction.args[3] === '1' && upAction.args[4] === '1');
+
+	statusResponse = Object.assign(baseStatus(), { phase: 'applying', running: true, task: 'upgrade' });
+	view.flashModalShown = false;
+	const modalCountBefore = modals.length;
+	await view.pollStatus();
+	check('applying phase shows flashing wait modal', modals.length === modalCountBefore + 1 &&
+		modals[modals.length - 1].title === 'Flashing firmware…' &&
+		textOf(modals[modals.length - 1].wrap).includes('DO NOT POWER OFF'));
+	check('applying phase waits for reconnect', awaitReconnectCalls === 1);
+	statusResponse = Object.assign(baseStatus(), { phase: 'applied', running: false, task: null, applied_at: NOW });
+	await view.pollStatus();
+	check('flashing wait modal shown only once', modals.length === modalCountBefore + 1 &&
+		awaitReconnectCalls === 1);
 
 	console.log(`\nwrtupdate UI tests: ${checks - failures}/${checks} passed`);
 	if (failures > 0) {

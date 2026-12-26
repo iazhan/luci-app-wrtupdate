@@ -16,7 +16,8 @@
 
 - 菜单：`系统 → 固件在线升级`
 - UCI 配置：`/etc/config/wrtupdate`
-- 状态目录：`/tmp/wrtupdate`（`state.json`、`preview.json`、`task.log`、下载固件与 `.part` 临时文件）
+- 状态目录：`/tmp/wrtupdate`（`state.json`、`preview.json`、下载固件与 `.part` 临时文件）
+- 持久化日志：`/etc/wrtupdate.log`（默认上限 128 KiB，可用 `log_max_bytes` 调整，超出后按行裁剪最旧日志；启动服务时自动加入 `/etc/sysupgrade.conf`，重启和升级后保留日志）
 - 固件版本文件：`/etc/wrtupdate-version`
 - 可选 Release 清单：`wrtupdate.json`
 - 命令：`/usr/sbin/wrtupdate`
@@ -274,9 +275,10 @@ WRTUPDATE_AUTO_APPLY=0
 3. 检查 `/tmp` 可用空间（`df -kP`，需覆盖固件大小 + 1 MiB 余量）后下载到 `/tmp/wrtupdate/<asset>`（先写 `.part`）；下载过程中持续写入 `received/percent/rate_bps/eta_seconds`，页面据此显示实时进度与倒计时。
 4. 校验文件大小与 SHA-256（多来源交叉校验）。
 5. 执行 `<sysupgrade> -T <image>` 预检。
-6. 通过后执行 `<sysupgrade> [ -n ] <image>`（默认保留配置；`keep_config=0` 时先确认本固件帮助支持 `-n` 才传 `-n`）。
-7. 每一步失败都会删除临时/下载文件、记录明确错误、清除待验证状态；不会留下可被误判为已通过的状态。
-8. 任意阶段可通过 `wrtupdate cancel` 取消；取消会终止任务与下载子进程并清理 `.part` 与临时控制文件。
+6. 刷写前（默认 `release_wan_before_upgrade=1`）先通过 `ifdown <wan_interface>` 优雅释放 WAN 接口，避免 PPPoE 旧会话占用导致重启后等待重拨；若 sysupgrade 未进入写入阶段会尝试重新拉起 WAN。
+7. 通过后执行 `<sysupgrade> [ -n ] <image>`（默认保留配置；`keep_config=0` 时先确认本固件帮助支持 `-n` 才传 `-n`）。
+8. 每一步失败都会删除临时/下载文件、记录明确错误、清除待验证状态；不会留下可被误判为已通过的状态。
+9. 任意阶段可通过 `wrtupdate cancel` 取消；取消会终止任务与下载子进程并清理 `.part` 与临时控制文件。
 
 硬性约束（代码中坚守）：
 
@@ -337,6 +339,9 @@ config wrtupdate 'main'
 | `mirror_mode` | `auto` 直连失败后自动用镜像 / `direct` 不使用镜像 / `preset` 使用指定内置镜像 / `custom` 使用自定义镜像 |
 | `mirror_preset` | 内置镜像 ID：`ghproxy`、`ghfast`、`mirror-ghproxy`、`moeyy` |
 | `mirror` | 自定义下载镜像前缀或模板（`{url}` / `{asset}`） |
+| `log_max_bytes` | 持久化日志 `/etc/wrtupdate.log` 大小上限（4096–1048576，默认 131072） |
+| `release_wan_before_upgrade` | 1（默认）升级刷写前先 `ifdown` 释放 WAN/PPPoE 会话；0 关闭 |
+| `wan_interface` | 升级前释放的 WAN 接口名，默认 `wan` |
 | `proxy` | curl HTTP 代理 |
 | `api_url` | GitHub Enterprise API 基址（可含 `{repo}` 模板） |
 | `web_url` | 可选网页兜底基址覆盖 |
@@ -353,7 +358,10 @@ wrtupdate check      # 检查更新
 wrtupdate download   # 下载当前选中候选
 wrtupdate verify     # 校验大小与 SHA-256
 wrtupdate upgrade    # 完整流程（必要时重新检查、下载、校验、预检、刷写）
-wrtupdate upgrade --force   # 显式强制刷写（不可比较版本/同版本/降级）
+wrtupdate upgrade --force   # 显式强制刷写（不可比较版本/同版本/降级；同时向 sysupgrade 传递 --force）
+wrtupdate upgrade --no-keep           # 本次升级不保留配置（传递 -n）
+wrtupdate upgrade --skip-unchanged    # 跳过与 /rom 相同的备份文件（传递 -u）
+wrtupdate upgrade --backup-packages   # 备份已安装包列表（传递 -k）
 wrtupdate select <asset>    # 从当前 Release 全部合法候选中选择资产并记住其版本系列
 wrtupdate cancel     # 取消后台任务并清理临时文件
 wrtupdate backup     # 调用 sysupgrade --create-backup 生成系统配置备份到 /tmp/wrtupdate/
@@ -366,12 +374,12 @@ wrtupdate selftest   # 纯函数自检（设备归一化/版本/资产/校验/�
 LuCI 页面功能：
 
 - 顶部胶囊标签页 + 卡片式响应式布局（无外层大卡片）：
-  - **运行状态**：系统与 Release 信息卡片、升级操作卡片（进度/倒计时、检查/预览/下载/校验/升级/取消/备份按钮、强制刷写开关）、候选固件列表与识别预览
+  - **运行状态**：主卡片只保留当前/候选版本、设备、最近检查、更新说明、进度和“检查更新 / 升级”主按钮；手动下载、校验、识别预览、取消、备份、强制刷写开关、发布时间/校验来源/资产名收进“高级操作”折叠区；候选固件列表默认折叠，仅在需要手动选择时自动展开
   - **升级设置**：基础配置表单（设备/仓库/识别方案等）、可折叠的网络与镜像选项（镜像模式 auto/direct/preset/custom、内置镜像选择、自定义模板、代理等）、升级选项（保留配置、SHA-256、自动检查/下载/刷写等）与保存/重新加载
   - **运行日志**：深色实时日志区（2 秒轮询）
 - 卡片保持当前 LuCI 主题底色与边框；配色、按钮、标签页和状态色均跟随当前 LuCI 主题变量（`--mf-*` / `--primary-color-*` / `--*-color-*`）与原生 `btn cbi-button-*` 样式
 - 状态概览：设备、当前版本、候选版本、发布时间、更新说明、资产名/大小、校验值来源、最近检查
-- 按钮：检查更新、测试识别/预览、下载、校验 SHA-256、升级（确认）、取消、下载系统备份、强制刷写开关
+- 按钮：检查更新、测试识别/预览、下载（完成后自动校验 SHA-256）、校验 SHA-256、升级（LuCI 确认弹窗，可选择保留配置、跳过 `/rom` 相同文件、备份已安装包列表；进入刷写阶段显示“请勿断电/等待重连”弹窗并自动等待重连刷新）、取消、下载系统备份、强制刷写开关
 - 进度、下载速率、已用时间/下载剩余倒计时、刷写后重启倒计时；实时日志轮询（2 秒）
 - 后台任务期间锁定关键按钮，失败或结束后自动恢复；RPC 调用期间同样防重复点击
 - 多候选列表（手动选择）：“只显示当前识别的设备”复选框（偏好保存到浏览器 `localStorage` 的 `wrtupdate.only_device`），默认仅展示当前设备匹配项；取消勾选显示 Release 中全部设备固件并给其他设备固件加 `Other device` 标签；选择/升级非当前设备固件时弹确认；未匹配资产及原因折叠列表
