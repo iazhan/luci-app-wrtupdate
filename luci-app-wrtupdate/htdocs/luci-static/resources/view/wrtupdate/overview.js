@@ -174,7 +174,7 @@ var CSS = [
 	'.wu-notes{margin-top:10px;border-radius:10px;border:1px solid var(--wu-border);background:var(--wu-panel);padding:10px 12px;}',
 	'.wu-notes-title{font-size:11px;color:var(--wu-muted);margin-bottom:4px;}',
 	'.wu-notes-body{font-size:12px;white-space:pre-wrap;word-break:break-word;max-height:110px;overflow:auto;color:var(--wu-text);}',
-	'.wu-progress{border-radius:10px;border:1px solid var(--wu-border);background:var(--wu-panel);padding:10px 12px;}',
+	'.wu-progress{margin-top:10px;border-radius:10px;border:1px solid var(--wu-border);background:var(--wu-panel);padding:10px 12px;}',
 	'.wu-progress-head{display:flex;justify-content:space-between;gap:8px;font-size:12px;font-weight:500;margin-bottom:8px;color:var(--wu-text);}',
 	'.wu-bar{height:8px;border-radius:999px;background:var(--wu-muted-bg);overflow:hidden;}',
 	'.wu-bar>div{height:8px;border-radius:999px;background:var(--wu-accent);transition:width .3s ease;}',
